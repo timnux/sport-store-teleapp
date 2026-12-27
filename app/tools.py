@@ -2,7 +2,7 @@ import json
 import threading
 from datetime import datetime,timezone
 
-from sheets import get_sheet
+from app.sheets import get_sheet
 
 LOCK = threading.Lock()
 
