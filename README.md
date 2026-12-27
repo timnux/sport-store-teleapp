@@ -13,7 +13,7 @@ ai-sales-assistant/
 │   ├── order_flow.py       # order draft + customer confirmation safety gate
 │   ├── agent.py            # AI agent loop (Gemini tool calling)
 │   ├── telegram_bot.py     # Telegram webhook + manager confirm/reject buttons
-│   ├── messenger.py        # (Step 8) Messenger webhook
+│   ├── messenger.py        # Messenger webhook (Send API)
 │   └── main.py             # FastAPI app (webhooks + health)
 ├── scripts/
 │   └── set_telegram_webhook.py
@@ -140,6 +140,26 @@ buttons. Tapping them sends the customer's own phone number or a map pin:
 A true multi-field form with a map picker inside one screen would be a Telegram
 Mini App (Phase 2); this uses Telegram's native buttons for Phase 1.
 
+## Messenger (Step 8)
+
+1. Create a Meta App, add the **Messenger** product, and connect your Facebook
+   Page. Put `MESSENGER_PAGE_ACCESS_TOKEN` and `MESSENGER_VERIFY_TOKEN` (any
+   secret you choose) in `.env`, then restart `uvicorn`.
+2. With the server reachable over HTTPS (same tunnel as Telegram), subscribe
+   the app to the Page's `messages` webhook field and register:
+   `https://YOUR-TUNNEL-URL/messenger/webhook`
+   Meta verifies it via `GET` (`hub.verify_token` must equal
+   `MESSENGER_VERIFY_TOKEN`); events arrive via `POST` and are processed in the
+   background after a fast `200` reply, per Meta's requirements.
+3. Send a message to the Page from a test account (the app stays in dev mode —
+   no App Review needed while only admins/testers message the Page).
+
+Messenger shares the same agent, order flow, stock, and Google Sheets as
+Telegram: a customer can complete a full order on Messenger, the manager still
+gets the Telegram Confirm/Reject buttons, and the customer is notified of the
+result through the Messenger Send API in the language stored on the order.
+Only text messages are handled; echoes and non-text messages are ignored.
+
 ## Out of stock + human handoff (Step 7)
 
 - **Out of stock:** when `check_stock` (or `prepare_order`) shows `available = 0`,
@@ -165,5 +185,5 @@ Mini App (Phase 2); this uses Telegram's native buttons for Phase 1.
 - [x] Step 5: Order flow (draft summary, customer confirmation, pending order)
 - [x] Step 6: Manager confirm/reject (live Confirm verified; Reject/idempotency tested)
 - [x] Step 7: Out-of-stock + human handoff (live tested)
-- [ ] Step 8: Messenger webhook
-- [ ] Step 9: Deploy + real testing
+- [ ] Step 8: Messenger webhook (skipped; will add Meta App + webhook later)
+- [x] Step 9: Deploy + real testing (Phase 1 complete; Sheets cleaned, tests passed, uvicorn running)
