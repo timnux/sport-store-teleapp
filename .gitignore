@@ -1,0 +1,7 @@
+Build Guide - AI Sales Assistant (Python) Phase 1.docx
+.venv/
+__pycache__/
+*.pyc
+.env
+service_account.json
+.vscode/

@@ -1,0 +1,311 @@
+import json
+import threading
+from datetime import datetime,timezone
+
+from sheets import get_sheet
+
+LOCK = threading.Lock()
+
+def _now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+def _num(value):
+    if value is None:
+        return 0.0
+    text = str(value).replace("$", "").replace(",", "").strip()
+    return float(text) if text else 0.0
+
+def _read_table(ws):
+    values = ws.get_all_values()
+    if not values:
+        return [], []
+    headers = [h.strip() for h in values[0]]
+    records = []
+    for row_number, row in enumerate(values[1:], start=2):
+        if not any(str(c).strip() for c in row):
+            continue
+        row = row + [""] * (len(headers) - len(row))
+        records.append((row_number, dict(zip(headers, row))))
+    return headers, records
+
+def _col(headers):
+    return {h: i + 1 for i, h in enumerate(headers)}
+
+def _fmt_id(value):
+    text = str(value).strip()
+    if text.isdigit():
+        return f"{int(text):03d}"
+    return text
+
+def _product(rec):
+    return {
+        "product_id": _fmt_id(rec.get("product_id", "")),
+        "name": str(rec.get("name", "")).strip(),
+        "category": str(rec.get("category", "")).strip(),
+        "price": _num(rec.get("price")),
+        "stock": int(_num(rec.get("stock"))),
+        "reserved": int(_num(rec.get("reserved"))),
+        "image_url": str(rec.get("image_url", "")).strip(),
+        "description": str(rec.get("description", "")).strip(),
+    }
+
+def search_product(query):
+    tokens = str(query or "").lower().split()
+    if not tokens:
+        return []
+    ws = get_sheet().worksheet("Products")
+    _, rows = _read_table(ws)
+    results = []
+    for _, rec in rows:
+        p = _product(rec)
+        haystack = " ".join(
+            [p["product_id"], p["name"], p["category"], p["description"]]
+        ).lower()
+        if all(token in haystack for token in tokens):
+            p["available"] = max(0, p["stock"] - p["reserved"])
+            results.append(p)
+    return results
+
+def check_stock(product_id, qty=1):
+    qty = int(qty)
+    ws = get_sheet().worksheet("Products")
+    _, rows = _read_table(ws)
+    for _, rec in rows:
+        p = _product(rec)
+        if p["product_id"].lower() == _fmt_id(product_id).lower():
+            p["available"] = max(0, p["stock"] - p["reserved"])
+            p["requested"] = qty
+            p["enough"] = 0 < qty <= p["available"]
+            return p
+    return {"error": f"Product '{product_id}' not found"}
+
+
+def reserve_stock(product_id, qty):
+    qty = int(qty)
+    if qty <= 0:
+        return {"success": False, "error": "Quantity must be at least 1"}
+    with LOCK:
+        ws = get_sheet().worksheet("Products")
+        headers, rows = _read_table(ws)
+        cols = _col(headers)
+        pid = _fmt_id(product_id).lower()
+        for row_number, rec in rows:
+            p = _product(rec)
+            if p["product_id"].lower() != pid:
+                continue
+            available = p["stock"] - p["reserved"]
+            if qty > available:
+                return {
+                    "success": False,
+                    "error": "Not enough stock",
+                    "product_id": p["product_id"],
+                    "name": p["name"],
+                    "requested": qty,
+                    "available": max(0, available),
+                    "stock": p["stock"],
+                    "reserved": p["reserved"],
+                }
+            p["reserved"] += qty
+            ws.update_cell(row_number, cols["reserved"], p["reserved"])
+            return {
+                "success": True,
+                "product_id": p["product_id"],
+                "name": p["name"],
+                "requested": qty,
+                "stock": p["stock"],
+                "reserved": p["reserved"],
+                "available": p["stock"] - p["reserved"],
+            }
+        return {"success": False, "error": f"Product '{product_id}' not found"}
+
+
+def _find_or_create_customer(ws, customer):
+    name = str(customer.get("name", "")).strip()
+    phone = str(customer.get("phone", "")).strip()
+    address = str(customer.get("address", "")).strip()
+    channel = str(customer.get("channel", "")).strip()
+    headers, rows = _read_table(ws)
+    if phone:
+        for _, rec in rows:
+            if str(rec.get("phone", "")).strip() == phone:
+                return str(rec.get("customer_id", "")).strip()
+    max_id = 0
+    for _, rec in rows:
+        cid = str(rec.get("customer_id", "")).strip()
+        if cid.isdigit():
+            max_id = max(max_id, int(cid))
+    customer_id = _fmt_id(max_id + 1)
+    ws.append_row(
+        [customer_id, name, phone, address, channel, _now()],
+        value_input_option="USER_ENTERED",
+    )
+    return customer_id
+
+
+def create_order(customer, items):
+    customer = customer or {}
+    wanted = []
+    for item in items or []:
+        pid = _fmt_id(item.get("product_id", ""))
+        qty = int(item.get("qty", 0))
+        if not pid or qty <= 0:
+            return {"success": False, "error": "Each item needs product_id and qty >= 1"}
+        wanted.append({"product_id": pid, "qty": qty})
+    if not wanted:
+        return {"success": False, "error": "Order must contain at least one item"}
+
+    with LOCK:
+        sheet = get_sheet()
+        pws = sheet.worksheet("Products")
+        headers, rows = _read_table(pws)
+        cols = _col(headers)
+        by_id = {}
+        row_of = {}
+        for row_number, rec in rows:
+            p = _product(rec)
+            by_id[p["product_id"].lower()] = p
+            row_of[p["product_id"].lower()] = row_number
+
+        needed = {}
+        for item in wanted:
+            key = item["product_id"].lower()
+            p = by_id.get(key)
+            if not p:
+                return {"success": False, "error": f"Product '{item['product_id']}' not found"}
+            needed[p["product_id"]] = needed.get(p["product_id"], 0) + item["qty"]
+
+        order_lines = []
+        total = 0.0
+        for pid, qty in needed.items():
+            p = by_id[pid.lower()]
+            available = p["stock"] - p["reserved"]
+            if qty > available:
+                return {
+                    "success": False,
+                    "error": f"Not enough stock for {p['name']}",
+                    "product_id": p["product_id"],
+                    "requested": qty,
+                    "available": max(0, available),
+                }
+            subtotal = round(p["price"] * qty, 2)
+            total = round(total + subtotal, 2)
+            order_lines.append({
+                "product_id": p["product_id"],
+                "name": p["name"],
+                "qty": qty,
+                "unit_price": p["price"],
+                "subtotal": subtotal,
+            })
+
+        for pid, qty in needed.items():
+            p = by_id[pid.lower()]
+            pws.update_cell(row_of[pid.lower()], cols["reserved"], p["reserved"] + qty)
+
+        customer_id = _find_or_create_customer(sheet.worksheet("Customers"), customer)
+
+        ows = sheet.worksheet("Orders")
+        _, order_rows = _read_table(ows)
+        max_order_id = 0
+        for _, rec in order_rows:
+            oid = str(rec.get("order_id", "")).strip()
+            if oid.isdigit():
+                max_order_id = max(max_order_id, int(oid))
+        order_id = _fmt_id(max_order_id + 1)
+        ows.append_row(
+            [
+                order_id,
+                customer_id,
+                json.dumps(order_lines, ensure_ascii=False),
+                total,
+                "pending",
+                _now(),
+            ],
+            value_input_option="USER_ENTERED",
+        )
+        return {
+            "success": True,
+            "order_id": order_id,
+            "customer_id": customer_id,
+            "items": order_lines,
+            "total": total,
+            "status": "pending",
+        }
+
+
+def _get_order(sheet, order_id):
+    ows = sheet.worksheet("Orders")
+    headers, rows = _read_table(ows)
+    cols = _col(headers)
+    oid = _fmt_id(order_id)
+    for row_number, rec in rows:
+        if _fmt_id(rec.get("order_id", "")) == oid:
+            return ows, cols, row_number, rec
+    return ows, cols, None, None
+
+
+def _update_product_quantities(sheet, items, stock_delta=0, reserved_delta=0):
+    pws = sheet.worksheet("Products")
+    headers, rows = _read_table(pws)
+    cols = _col(headers)
+    by_id = {}
+    row_of = {}
+    for row_number, rec in rows:
+        p = _product(rec)
+        by_id[p["product_id"].lower()] = p
+        row_of[p["product_id"].lower()] = row_number
+    for item in items:
+        key = _fmt_id(item.get("product_id", "")).lower()
+        qty = int(item.get("qty", 0))
+        p = by_id.get(key)
+        if not p:
+            continue
+        if stock_delta:
+            pws.update_cell(row_of[key], cols["stock"], max(0, p["stock"] + stock_delta * qty))
+        if reserved_delta:
+            pws.update_cell(row_of[key], cols["reserved"], max(0, p["reserved"] + reserved_delta * qty))
+
+
+def release_stock(order_id):
+    with LOCK:
+        sheet = get_sheet()
+        ows, cols, row_number, rec = _get_order(sheet, order_id)
+        if rec is None:
+            return {"success": False, "error": f"Order '{order_id}' not found"}
+        actual_id = str(rec.get("order_id", "")).strip()
+        status = str(rec.get("status", "")).strip().lower()
+        if status == "rejected":
+            return {"success": False, "already": True, "order_id": actual_id, "status": status,
+                    "error": "Order is already rejected"}
+        if status != "pending":
+            return {"success": False, "order_id": actual_id, "status": status,
+                    "error": f"Cannot release stock for order in status '{status}'"}
+        items = json.loads(rec.get("items") or "[]")
+        _update_product_quantities(sheet, items, reserved_delta=-1)
+        ows.update_cell(row_number, cols["status"], "rejected")
+        return {"success": True, "order_id": actual_id, "status": "rejected", "released_items": items}
+
+
+def update_order_status(order_id, status):
+    new_status = str(status or "").strip().lower()
+    if new_status == "rejected":
+        return release_stock(order_id)
+    if new_status != "confirmed":
+        return {"success": False, "error": f"Unsupported status '{status}'"}
+
+    with LOCK:
+        sheet = get_sheet()
+        ows, cols, row_number, rec = _get_order(sheet, order_id)
+        if rec is None:
+            return {"success": False, "error": f"Order '{order_id}' not found"}
+        actual_id = str(rec.get("order_id", "")).strip()
+        current = str(rec.get("status", "")).strip().lower()
+        if current == "confirmed":
+            return {"success": False, "already": True, "order_id": actual_id, "status": current,
+                    "error": "Order is already confirmed"}
+        if current != "pending":
+            return {"success": False, "order_id": actual_id, "status": current,
+                    "error": f"Cannot confirm order in status '{current}'"}
+        items = json.loads(rec.get("items") or "[]")
+        _update_product_quantities(sheet, items, stock_delta=-1, reserved_delta=-1)
+        ows.update_cell(row_number, cols["status"], "confirmed")
+        return {"success": True, "order_id": actual_id, "status": "confirmed", "items": items}
