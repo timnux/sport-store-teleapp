@@ -21,3 +21,10 @@ def get_sheet():
         _client = gspread.service_account(filename=str(key_path))
         _sheet = _client.open_by_key(os.environ["GOOGLE_SHEET_ID"])
     return _sheet
+
+
+def append_row(ws, values, value_input_option="RAW"):
+    """Append one row after the last non-empty row of the worksheet."""
+    next_row = len(ws.get_all_values()) + 1
+    ws.update([values], f"A{next_row}", value_input_option=value_input_option)
+    return next_row

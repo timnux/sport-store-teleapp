@@ -10,7 +10,7 @@ ai-sales-assistant/
 ├── app/                    # application code
 │   ├── sheets.py           # Google Sheets connection (storage)
 │   ├── tools.py            # business logic: products, stock, orders
-│   ├── agent.py            # (Step 3) AI agent loop
+│   ├── agent.py            # AI agent loop (Gemini tool calling)
 │   ├── telegram_bot.py     # (Step 4/6) Telegram webhook + manager buttons
 │   ├── messenger.py        # (Step 8) Messenger webhook
 │   └── main.py             # (Step 4) FastAPI app
@@ -47,11 +47,20 @@ python -m tests.test_products
 python -m tests.test_tools
 ```
 
+## Terminal chat (Step 3)
+
+```bash
+python -m app.agent
+```
+
+Uses Gemini (`GEMINI_API_KEY`, `GEMINI_MODEL`, default `gemini-3.5-flash-lite`).
+Conversation history is stored in the `Conversations` tab (last 5 messages sent to the model).
+
 ## Progress
 
 - [x] Step 1: Google Sheet + project setup
 - [x] Step 2: Tools (search, stock, reserve, orders) + stock locking
-- [ ] Step 3: AI agent loop
+- [x] Step 3: AI agent loop (Gemini tool calling + 5-message memory)
 - [ ] Step 4: Telegram webhook
 - [ ] Step 5: Order flow
 - [ ] Step 6: Manager confirm/reject

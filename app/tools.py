@@ -2,7 +2,7 @@ import json
 import threading
 from datetime import datetime,timezone
 
-from app.sheets import get_sheet
+from app.sheets import append_row, get_sheet
 
 LOCK = threading.Lock()
 
@@ -49,7 +49,10 @@ def _product(rec):
         "description": str(rec.get("description", "")).strip(),
     }
 
-def search_product(query):
+def search_product(query: str) -> list[dict]:
+    """Search the product catalog by keyword (name, category, or product_id).
+    Returns matching products with product_id, name, category, price, stock, reserved, available, image_url and description.
+    """
     tokens = str(query or "").lower().split()
     if not tokens:
         return []
@@ -66,7 +69,10 @@ def search_product(query):
             results.append(p)
     return results
 
-def check_stock(product_id, qty=1):
+def check_stock(product_id: str, qty: int = 1) -> dict:
+    """Check real-time price, stock and availability for one product_id and requested quantity.
+    Returns product details including price, stock, reserved, available and enough (whether stock is sufficient).
+    """
     qty = int(qty)
     ws = get_sheet().worksheet("Products")
     _, rows = _read_table(ws)
@@ -135,7 +141,8 @@ def _find_or_create_customer(ws, customer):
         if cid.isdigit():
             max_id = max(max_id, int(cid))
     customer_id = _fmt_id(max_id + 1)
-    ws.append_row(
+    append_row(
+        ws,
         [customer_id, name, phone, address, channel, _now()],
         value_input_option="USER_ENTERED",
     )
@@ -211,7 +218,8 @@ def create_order(customer, items):
             if oid.isdigit():
                 max_order_id = max(max_order_id, int(oid))
         order_id = _fmt_id(max_order_id + 1)
-        ows.append_row(
+        append_row(
+            ows,
             [
                 order_id,
                 customer_id,
