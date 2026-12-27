@@ -1,9 +1,21 @@
+import asyncio
 import os
+from pathlib import Path
 
-from fastapi import BackgroundTasks, FastAPI, Request
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
+from fastapi.staticfiles import StaticFiles
 
 from app.messenger import dispatch_events, verify_webhook as messenger_verify_webhook
-from app.telegram_bot import handle_update
+from app.telegram_bot import handle_update, notify_manager_new_order
+from app.tools import list_products
+from app.web_orders import (
+    OrderIn,
+    WebOrderError,
+    get_order_status,
+    place_web_order,
+)
+
+WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
 app = FastAPI(title="AI Sales Assistant")
 
@@ -11,6 +23,44 @@ app = FastAPI(title="AI Sales Assistant")
 @app.get("/")
 def root():
     return {"status": "ok"}
+
+
+@app.get("/api/products")
+def api_products():
+    return {"products": list_products()}
+
+
+async def notify_web_order(order):
+    try:
+        await notify_manager_new_order(order)
+    except Exception as exc:
+        print("[web] manager notify error:", type(exc).__name__, exc)
+
+
+@app.post("/api/orders")
+async def api_create_order(payload: OrderIn, background_tasks: BackgroundTasks):
+    try:
+        order = await asyncio.to_thread(place_web_order, payload)
+    except WebOrderError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    background_tasks.add_task(notify_web_order, order)
+    return {
+        "ok": True,
+        "order": {
+            "order_id": order["order_id"],
+            "items": order["items"],
+            "total": order["total"],
+            "status": order["status"],
+        },
+    }
+
+
+@app.get("/api/orders/{order_id}")
+def api_order_status(order_id: str):
+    found = get_order_status(order_id)
+    if not found:
+        raise HTTPException(status_code=404, detail="Order not found")
+    return found
 
 
 @app.get("/health")
@@ -42,3 +92,6 @@ async def messenger_webhook(request: Request, background_tasks: BackgroundTasks)
     body = await request.json()
     background_tasks.add_task(dispatch_events, body)
     return {"ok": True}
+
+
+app.mount("/shop", StaticFiles(directory=WEB_DIR, html=True), name="shop")

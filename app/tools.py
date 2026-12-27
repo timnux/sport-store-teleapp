@@ -100,6 +100,18 @@ def search_product(query: str) -> list[dict]:
             results.append(p)
     return results
 
+def list_products() -> list[dict]:
+    """List every product in the catalog with available = stock - reserved."""
+    ws = get_sheet().worksheet("Products")
+    _, rows = _read_table(ws)
+    products = []
+    for _, rec in rows:
+        p = _product(rec)
+        p["available"] = max(0, p["stock"] - p["reserved"])
+        products.append(p)
+    return products
+
+
 def check_stock(product_id: str, qty: int = 1) -> dict:
     """Check real-time price, stock and availability for one product_id and requested quantity.
     Returns product details including price, stock, reserved, available and enough (whether stock is sufficient).
