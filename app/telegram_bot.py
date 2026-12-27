@@ -3,10 +3,10 @@ import os
 
 import httpx
 
-from app.agent import chat as agent_chat, detect_language, transcribe_audio
+from app.agent import chat as agent_chat, detect_language, transcribe_audio, _is_image_url
 from app.order_flow import clear_draft
 from app.sheets import get_sheet
-from app.tools import _read_table, update_order_status
+from app.tools import _fmt_id, _num, _read_table, update_order_status
 
 TELEGRAM_API = "https://api.telegram.org"
 WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
@@ -15,7 +15,8 @@ WELCOME_TEXT = (
     "សួស្តី! ខ្ញុំជាអ្នកជំនួយលក់ទំនិញរបស់ហាង។ "
     "សូមសួរអំពីទំនិញ តម្លៃ ឬស្តុកបាន។\n"
     "Hello! I am the shop sales assistant. "
-    "Ask me about products, prices, or stock."
+    "Ask me about products, prices, or stock.\n"
+    "Commands: /products to list all products with photos, /id for your chat ID."
 )
 
 VOICE_EMPTY_TEXT = {
@@ -160,6 +161,48 @@ async def send_message(chat_id, text, reply_markup=None):
     if response.status_code != 200:
         print("[telegram] sendMessage failed:", response.status_code, response.text[:300])
     return response
+
+
+async def send_photo(chat_id, photo_url, caption=None):
+    payload = {"chat_id": chat_id, "photo_url": photo_url}
+    if caption:
+        payload["caption"] = _clean(caption)[:1024]
+    response = await _post("sendPhoto", payload)
+    if response.status_code != 200:
+        print("[telegram] sendPhoto failed:", response.status_code, response.text[:300])
+    return response
+
+
+async def send_mentioned_product_photos(chat_id, text):
+    """Send product photos for products whose names appear in the user's text."""
+    try:
+        ws = get_sheet().worksheet("Products")
+        _, rows = _read_table(ws)
+        low = str(text or "").lower()
+        seen = set()
+        for _, rec in rows:
+            name = str(rec.get("name", "")).strip()
+            if not name:
+                continue
+            # Match if the full name appears, or any word of the name does.
+            name_low = name.lower()
+            words = {w for w in name_low.split() if w}
+            if name_low not in low and not any(w in low for w in words):
+                continue
+            pid = _fmt_id(rec.get("product_id", ""))
+            if pid in seen:
+                continue
+            seen.add(pid)
+            img = str(rec.get("image_url", "")).strip()
+            if not (_is_image_url(img) and img):
+                continue
+            caption = f"{pid} — {name}" if name else f"{pid}"
+            try:
+                await send_photo(chat_id, img, caption=caption)
+            except Exception as exc:
+                print("[telegram] sendPhoto error:", type(exc).__name__, exc)
+    except Exception as exc:
+        print("[telegram] product image lookup error:", type(exc).__name__, exc)
 
 
 async def download_telegram_file(file_id):
@@ -532,11 +575,11 @@ async def _process_user_text(chat_id, text, language_override=None):
         return
 
     if text.startswith("/products"):
-        # List all products with details and images if available
-        from app.tools import search_product
+        # List all products with details; send product images as photos.
         ws = get_sheet().worksheet("Products")
         _, rows = _read_table(ws)
         lines = ["📋 Product Catalog:"]
+        image_products = []
         for _, rec in rows:
             pid = _fmt_id(rec.get("product_id", ""))
             name = str(rec.get("name", "")).strip()
@@ -545,12 +588,21 @@ async def _process_user_text(chat_id, text, language_override=None):
             reserved = int(_num(rec.get("reserved")))
             available = max(0, stock - reserved)
             category = str(rec.get("category", "")).strip()
-            img = rec.get("image_url", "") or ""
-            img_marker = "📷" if (_is_image_url(img) and img) else "📦"
-            lines.append(f"{img_marker} {pid}: {name} | តម្លៃ: ${price} | Stock: {available}/{stock}")
-        # Send as multiple messages if too long
+            img = str(rec.get("image_url", "")).strip()
+            marker = "📷" if (_is_image_url(img) and img) else "📦"
+            lines.append(
+                f"{marker} {pid}: {name} | តម្លៃ: ${price} | Stock: {available}/{stock} | {category}"
+            )
+            if _is_image_url(img) and img:
+                caption = f"{pid} — {name}" if name else f"{pid}"
+                image_products.append((img, caption))
         msg = "\n".join(lines)
         await send_message(chat_id, msg)
+        for img, caption in image_products:
+            try:
+                await send_photo(chat_id, img, caption=caption)
+            except Exception as exc:
+                print("[telegram] sendPhoto error:", type(exc).__name__, exc)
         return
 
     if text.startswith("/mark_paid"):
@@ -616,6 +668,7 @@ async def _process_user_text(chat_id, text, language_override=None):
             else {"remove_keyboard": True}
         )
         await send_message(chat_id, reply, reply_markup=reply_markup)
+        await send_mentioned_product_photos(chat_id, text)
     except Exception as exc:
         print("[telegram] error:", type(exc).__name__, exc)
 

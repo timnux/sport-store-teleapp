@@ -74,14 +74,17 @@ Conversation history is stored in the `Conversations` tab (last 5 messages sent 
    ```bash
    uvicorn app.main:app --host 0.0.0.0 --port 8000
    ```
-3. Start a public HTTPS tunnel (in another terminal):
+3. Expose the server with a public HTTPS URL. Either start a tunnel in another
+   terminal:
    ```bash
    cloudflared tunnel --url http://localhost:8000
    ```
-   (or `ngrok http 8000`)
-4. Register the webhook with the HTTPS URL from the tunnel:
+   (or `ngrok http 8000`), or deploy to a free host such as
+   [Railway](https://railway.app) (set the root directory to the project
+   folder; Railway gives you a `*.up.railway.app` HTTPS URL).
+4. Register the webhook with the HTTPS URL:
    ```bash
-   python -m scripts.set_telegram_webhook https://YOUR-TUNNEL-URL
+   python -m scripts.set_telegram_webhook https://YOUR-URL
    ```
 5. Send a message to your bot on Telegram.
 
@@ -139,6 +142,18 @@ buttons. Tapping them sends the customer's own phone number or a map pin:
 
 A true multi-field form with a map picker inside one screen would be a Telegram
 Mini App (Phase 2); this uses Telegram's native buttons for Phase 1.
+
+## Product images + `/products` command
+
+The `Products` tab has an `image_url` column. Put public HTTPS URLs there
+(for example Cloudflare R2 public object URLs) to enable product images.
+
+- `/products` lists all products (id, name, price, stock, category) and, for
+  every product that has an `image_url`, sends its photo via Telegram
+  `sendPhoto` with a caption.
+- In the normal chat flow, if the customer's message mentions a product
+  (full name or a word from it), the bot also sends that product's photo
+  right after the assistant's reply.
 
 ## Messenger (Step 8)
 
