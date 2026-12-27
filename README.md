@@ -14,7 +14,12 @@ ai-sales-assistant/
 │   ├── agent.py            # AI agent loop (Gemini tool calling)
 │   ├── telegram_bot.py     # Telegram webhook + manager confirm/reject buttons
 │   ├── messenger.py        # Messenger webhook (Send API)
-│   └── main.py             # FastAPI app (webhooks + health)
+│   ├── web_orders.py       # web checkout validation → create_order
+│   └── main.py             # FastAPI app (webhooks, health, catalog + orders API)
+├── web/                    # Phase 2: web catalog (HTML, CSS, JavaScript)
+│   ├── index.html
+│   ├── styles.css
+│   └── app.js
 ├── scripts/
 │   └── set_telegram_webhook.py
 ├── tests/                  # test scripts
@@ -56,6 +61,8 @@ python -m tests.test_manager_flow
 python -m tests.test_voice
 python -m tests.test_customer_form
 python -m tests.test_step7
+python -m tests.test_catalog_api
+python -m tests.test_web_orders
 ```
 
 ## Terminal chat (Step 3)
@@ -191,6 +198,72 @@ Only text messages are handled; echoes and non-text messages are ignored.
   covers other complaints recognized by the AI.
 - Manager alerts go to `MANAGER_CHAT_ID` like other manager notifications.
 
+## Web catalog + cart checkout (Phase 2, Steps 1–2)
+
+The FastAPI app also serves a product catalog web page with a cart and checkout:
+
+- `GET /api/products` — JSON list of every product in the `Products` tab,
+  with `available = stock - reserved`.
+- `POST /api/orders` — web checkout. Body:
+  `{"name": "...", "phone": "...", "address": "...", "items": [{"product_id": "001", "qty": 2}]}`.
+  Validates the fields, then creates the order through the same
+  `create_order()` used by Telegram/Messenger (reserves stock, status
+  `pending`, customer saved with channel `web`). The manager gets the usual
+  Telegram Confirm/Reject buttons. Returns `409` when stock is insufficient,
+  `400` for invalid customer fields, `422` for malformed bodies.
+- `GET /api/orders/{order_id}` — `{"order_id", "status"}`; the page polls it
+  while the order is pending.
+- `GET /shop/` — HTML/CSS/JS catalog page (`web/`) that loads `/api/products`,
+  shows a card per product (image or placeholder, category, stock badge,
+  price), and adds items to a cart kept in `localStorage`. The cart panel has
+  quantity controls (clamped to available stock) and a checkout form for name,
+  phone and address. Placing the order clears the cart and shows the order
+  number with its live status (`pending` → `confirmed` / `rejected`).
+
+Start the server as usual and open `http://localhost:8000/shop/`:
+
+```bash
+uvicorn app.main:app --host 0.0.0.0 --port 8000
+```
+
+## Deploy to Railway (Step 9)
+
+The app runs on any host that can run `uvicorn`; `Procfile` already starts it
+on `$PORT`. Railway steps:
+
+1. Push the repo to GitHub (make sure `.env` and `service_account.json` are
+   **not** committed — both are gitignored).
+2. In Railway: **New Project → Deploy from GitHub repo** → pick the repo.
+   Railway detects Python, installs `requirements.txt`, and runs the
+   `Procfile` command. You get an `https://<something>.up.railway.app` URL.
+3. In the service **Variables** tab, set every key from `.env.example`:
+   - `GOOGLE_SHEET_ID`
+   - `GOOGLE_SERVICE_ACCOUNT_JSON_B64` — base64 of the service account JSON:
+     `base64 -w0 service_account.json` (Linux) or
+     `base64 -i service_account.json | tr -d '\n'` (macOS). If you prefer a
+     file, set `GOOGLE_SERVICE_ACCOUNT_FILE` instead and keep the JSON
+     somewhere on disk — the base64 var is simpler on Railway.
+   - `GEMINI_API_KEY`, `GEMINI_MODEL`
+   - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `MANAGER_CHAT_ID`
+   - `MESSENGER_PAGE_ACCESS_TOKEN`, `MESSENGER_VERIFY_TOKEN`, `MESSENGER_PAGE_ID`
+4. Wait for the deploy to go green, then check `https://<your-app>/health`.
+5. Re-point the webhooks at the Railway URL (no more ngrok):
+   ```bash
+   python -m scripts.set_telegram_webhook https://<your-app>.up.railway.app
+   ```
+   For Messenger, in the Meta App dashboard set the webhook callback URL to
+   `https://<your-app>.up.railway.app/messenger/webhook` with your
+   `MESSENGER_VERIFY_TOKEN`, then run:
+   ```bash
+   python -m scripts.setup_messenger_webhook
+   ```
+6. Send a test message on Telegram and Messenger; watch **Deploy logs** in
+   Railway for errors.
+
+For ongoing ops: Railway's log view covers the "AI is down" alert need for
+Phase 1 (check logs if the bot goes silent). Back up the Google Sheet
+regularly (File → Make a copy on a schedule).
+
 ## Progress
 
 - [x] Step 1: Google Sheet + project setup
@@ -201,4 +274,11 @@ Only text messages are handled; echoes and non-text messages are ignored.
 - [x] Step 6: Manager confirm/reject (live Confirm verified; Reject/idempotency tested)
 - [x] Step 7: Out-of-stock + human handoff (live tested)
 - [ ] Step 8: Messenger webhook (skipped; will add Meta App + webhook later)
-- [x] Step 9: Deploy + real testing (Phase 1 complete; Sheets cleaned, tests passed, uvicorn running)
+- [ ] Step 9: Deploy + real testing (Railway config + docs ready; awaiting deploy and 5-friend pilot)
+
+## Phase 2 progress
+
+- [x] Step 1: Web catalog (HTML/CSS/JS from `/api/products`, served at `/shop/`)
+- [x] Step 2: Cart + checkout via `create_order` (web orders use the same stock/manager flow)
+- [ ] Step 3: Open as Telegram Mini App + verify `initData`
+- [ ] Step 4: Move Google Sheets to Supabase (if customers grow)

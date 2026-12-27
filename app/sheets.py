@@ -1,3 +1,5 @@
+import base64
+import json
 import os
 from pathlib import Path
 
@@ -14,11 +16,16 @@ _sheet = None
 def get_sheet():
     global _client, _sheet
     if _sheet is None:
-        key_file = os.environ.get("GOOGLE_SERVICE_ACCOUNT_FILE", "service_account.json")
-        key_path = Path(key_file)
-        if not key_path.is_absolute():
-            key_path = ROOT / key_path
-        _client = gspread.service_account(filename=str(key_path))
+        b64_json = os.environ.get("GOOGLE_SERVICE_ACCOUNT_JSON_B64", "")
+        if b64_json:
+            info = json.loads(base64.b64decode(b64_json))
+            _client = gspread.service_account_from_dict(info)
+        else:
+            key_file = os.environ.get("GOOGLE_SERVICE_ACCOUNT_FILE", "service_account.json")
+            key_path = Path(key_file)
+            if not key_path.is_absolute():
+                key_path = ROOT / key_path
+            _client = gspread.service_account(filename=str(key_path))
         _sheet = _client.open_by_key(os.environ["GOOGLE_SHEET_ID"])
     return _sheet
 
