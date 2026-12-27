@@ -14,7 +14,8 @@ async def test_contact_keyboard_shown_when_form_needed():
     sent, calls = [], []
 
     def fake_agent_chat(text, user_id, channel, on_order_created=None,
-                        on_customer_form_needed=None, language_override=None):
+                        on_customer_form_needed=None, language_override=None,
+                        on_manager_alert=None):
         calls.append((text, language_override))
         if on_customer_form_needed:
             on_customer_form_needed()
@@ -47,7 +48,8 @@ async def test_keyboard_shown_when_reply_asks_for_phone_or_address():
     sent = []
 
     def fake_agent_chat(text, user_id, channel, on_order_created=None,
-                        on_customer_form_needed=None, language_override=None):
+                        on_customer_form_needed=None, language_override=None,
+                        on_manager_alert=None):
         return ("Could you please provide your full name, phone number, "
                 "and delivery address so we can proceed with your order?")
 
@@ -74,7 +76,8 @@ async def test_shared_contact_and_location_keep_khmer_language():
     sent, calls = [], []
 
     def fake_agent_chat(text, user_id, channel, on_order_created=None,
-                        on_customer_form_needed=None, language_override=None):
+                        on_customer_form_needed=None, language_override=None,
+                        on_manager_alert=None):
         calls.append((text, language_override))
         return "សូមបញ្ជាក់ព័ត៌មានបន្ថែម។"
 
@@ -121,7 +124,8 @@ async def test_keyboard_removed_after_details_complete():
     sent = []
 
     def fake_agent_chat(text, user_id, channel, on_order_created=None,
-                        on_customer_form_needed=None, language_override=None):
+                        on_customer_form_needed=None, language_override=None,
+                        on_manager_alert=None):
         return "Here is your order summary."
 
     async def fake_send(chat_id, text, reply_markup=None):

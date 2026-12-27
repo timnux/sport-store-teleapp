@@ -255,6 +255,34 @@ def confirm_order(draft_id: str = "") -> dict:
     return result
 
 
+def clear_draft(conversation_id):
+    if not conversation_id:
+        return
+    with _DRAFTS_LOCK:
+        _DRAFTS.pop(conversation_id, None)
+
+
+def request_human_handoff(reason: str = "") -> dict:
+    """Forward the conversation to a human manager when the customer asks to speak to a
+    human/owner/staff or has a complaint. Call this when human help is needed, then stop
+    the sales flow and tell the customer politely that a staff member will follow up soon.
+    """
+    ctx = CURRENT_CONTEXT.get() or {}
+    conversation_id = ctx.get("conversation_id")
+    if conversation_id:
+        with _DRAFTS_LOCK:
+            _DRAFTS.pop(conversation_id, None)
+    ctx["handoff_requested"] = {"reason": str(reason or "").strip()}
+    return {
+        "success": True,
+        "message": (
+            "The request has been forwarded to the shop manager. Tell the customer "
+            "politely in their language that a staff member will contact them shortly. "
+            "Do not continue sales or order steps."
+        ),
+    }
+
+
 def clear_drafts():
     with _DRAFTS_LOCK:
         _DRAFTS.clear()

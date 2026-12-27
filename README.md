@@ -55,6 +55,7 @@ python -m tests.test_tools
 python -m tests.test_manager_flow
 python -m tests.test_voice
 python -m tests.test_customer_form
+python -m tests.test_step7
 ```
 
 ## Terminal chat (Step 3)
@@ -139,6 +140,22 @@ buttons. Tapping them sends the customer's own phone number or a map pin:
 A true multi-field form with a map picker inside one screen would be a Telegram
 Mini App (Phase 2); this uses Telegram's native buttons for Phase 1.
 
+## Out of stock + human handoff (Step 7)
+
+- **Out of stock:** when `check_stock` (or `prepare_order`) shows `available = 0`,
+  the assistant apologizes, offers similar in-stock alternatives from the
+  catalog, and never promises a restock date. The bot sends the manager an
+  alert with the product, requested quantity, customer chat, and message:
+  “Should we restock this item, or tell the customer when it will be available?”
+- **Human handoff / complaints:** if the customer asks for the shop owner,
+  manager, staff, or a human — or sends a complaint/refund/wrong/broken message
+  — the bot stops the sales flow, clears any open order draft, replies politely
+  in the customer's language that staff will follow up, and sends the manager a
+  handoff alert. Keyword detection in `telegram_bot.py` handles clear cases
+  even if the AI does not call the tool; the `request_human_handoff` tool
+  covers other complaints recognized by the AI.
+- Manager alerts go to `MANAGER_CHAT_ID` like other manager notifications.
+
 ## Progress
 
 - [x] Step 1: Google Sheet + project setup
@@ -147,6 +164,6 @@ Mini App (Phase 2); this uses Telegram's native buttons for Phase 1.
 - [x] Step 4: Telegram webhook (live tested with @tim_sale_assistant_bot)
 - [x] Step 5: Order flow (draft summary, customer confirmation, pending order)
 - [x] Step 6: Manager confirm/reject (live Confirm verified; Reject/idempotency tested)
-- [ ] Step 7: Out-of-stock + human handoff
+- [x] Step 7: Out-of-stock + human handoff (live tested)
 - [ ] Step 8: Messenger webhook
 - [ ] Step 9: Deploy + real testing

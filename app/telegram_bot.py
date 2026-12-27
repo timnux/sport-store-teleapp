@@ -4,6 +4,7 @@ import os
 import httpx
 
 from app.agent import chat as agent_chat, detect_language, transcribe_audio
+from app.order_flow import clear_draft
 from app.tools import update_order_status
 
 TELEGRAM_API = "https://api.telegram.org"
@@ -37,6 +38,50 @@ VOICE_ERROR_TEXT = {
         "Please try again or type your message."
     ),
 }
+
+HANDOFF_REPLY = {
+    "Khmer": (
+        "បាទ/ចាស ខ្ញុំបានជូនដំណឹងទៅម្ចាស់ហាង/បុគ្គលិករួចរាល់ហើយ។ "
+        "សូមរង់ចាំបន្តិច ពួកគេនឹងទាក់ទងមកអ្នកវិញឆាប់ៗ។"
+    ),
+    "English": (
+        "I have informed our manager/staff about your request. "
+        "They will contact you shortly."
+    ),
+}
+
+HANDOFF_KEYWORDS_EN = (
+    "owner",
+    "manager",
+    "human",
+    "real person",
+    "staff",
+    "customer service",
+    "complain",
+    "complaint",
+    "refund",
+    "wrong order",
+    "broken",
+    "scam",
+    "cheated",
+)
+
+HANDOFF_KEYWORDS_KM = (
+    "ម្ចាស់ហាង",
+    "ជួបមនុស្ស",
+    "និយាយជាមួយមនុស្ស",
+    "និយាយជាមួយម្ចាស់",
+    "បុគ្គលិក",
+    "អ្នកគ្រប់គ្រង",
+    "ត្អូញត្អែរ",
+    "បណ្តឹង",
+    "ប្តឹង",
+    "រអ៊ូរទាំ",
+    "មិនពេញចិត្ត",
+    "បង្វិលប្រាក់",
+    "ខូច",
+    "បោកប្រាស់",
+)
 
 CUSTOMER_MESSAGES = {
     ("confirmed", "Khmer"): (
@@ -366,6 +411,59 @@ def reply_needs_contact_keyboard(reply):
     return any(marker in text for marker in markers)
 
 
+def detect_handoff_reason(text):
+    raw = str(text or "")
+    low = raw.lower()
+    for keyword in HANDOFF_KEYWORDS_EN:
+        if keyword in low:
+            return f"keyword: {keyword}"
+    for keyword in HANDOFF_KEYWORDS_KM:
+        if keyword in raw:
+            return f"keyword: {keyword}"
+    return ""
+
+
+def build_out_of_stock_alert_text(event, chat_id, user_text, channel="telegram"):
+    event = event or {}
+    name = event.get("name") or f"Product {event.get('product_id', '')}"
+    product_id = event.get("product_id", "")
+    requested = event.get("requested") or 1
+    available = event.get("available", 0)
+    return "\n".join([
+        "⚠️ Out of stock request",
+        f"Customer ({channel}:{chat_id}) asked for: {name} ({product_id}) x {requested}",
+        f"Available: {available}",
+        f"Customer message: {user_text}",
+        "Should we restock this item, or tell the customer when it will be available?",
+    ])
+
+
+async def notify_manager_out_of_stock(event, chat_id, user_text, channel="telegram"):
+    manager_chat_id = _manager_chat_id()
+    if not manager_chat_id:
+        print("[telegram] MANAGER_CHAT_ID is not set; skipping out-of-stock alert")
+        return None
+    return await send_message(
+        manager_chat_id,
+        build_out_of_stock_alert_text(event, chat_id, user_text, channel),
+    )
+
+
+async def notify_manager_handoff(reason, chat_id, user_text, channel="telegram"):
+    manager_chat_id = _manager_chat_id()
+    if not manager_chat_id:
+        print("[telegram] MANAGER_CHAT_ID is not set; skipping handoff alert")
+        return None
+    text = "\n".join([
+        "🙋 Customer needs a human / has a complaint",
+        f"Customer ({channel}:{chat_id})",
+        f"Reason: {reason or 'customer request'}",
+        f"Customer message: {user_text}",
+        "Please follow up with the customer. The AI has paused sales for this request.",
+    ])
+    return await send_message(manager_chat_id, text)
+
+
 async def _process_user_text(chat_id, text, language_override=None):
     if text.startswith("/start") or text.startswith("/help"):
         try:
@@ -388,8 +486,26 @@ async def _process_user_text(chat_id, text, language_override=None):
     )
     _last_language[str(chat_id)] = language
 
+    handoff_reason = detect_handoff_reason(text)
+    if handoff_reason:
+        clear_draft(f"telegram:{chat_id}")
+        try:
+            await send_message(
+                chat_id,
+                HANDOFF_REPLY[language],
+                reply_markup={"remove_keyboard": True},
+            )
+        except Exception as exc:
+            print("[telegram] error:", type(exc).__name__, exc)
+        try:
+            await notify_manager_handoff(handoff_reason, chat_id, text, "telegram")
+        except Exception as exc:
+            print("[telegram] manager alert error:", type(exc).__name__, exc)
+        return
+
     created_orders = []
     form_needed = []
+    alerts = []
     try:
         reply = await asyncio.to_thread(
             agent_chat,
@@ -399,6 +515,7 @@ async def _process_user_text(chat_id, text, language_override=None):
             on_order_created=created_orders.append,
             on_customer_form_needed=lambda: form_needed.append(True),
             language_override=language_override,
+            on_manager_alert=alerts.append,
         )
         reply_markup = (
             contact_keyboard(language)
@@ -414,6 +531,20 @@ async def _process_user_text(chat_id, text, language_override=None):
             await notify_manager_new_order(order)
         except Exception as exc:
             print("[telegram] manager notify error:", type(exc).__name__, exc)
+
+    for alert in alerts:
+        try:
+            if alert.get("type") == "out_of_stock":
+                await notify_manager_out_of_stock(alert, chat_id, text, "telegram")
+            elif alert.get("type") == "human_handoff":
+                await notify_manager_handoff(
+                    alert.get("reason") or "customer asked for a human",
+                    chat_id,
+                    text,
+                    "telegram",
+                )
+        except Exception as exc:
+            print("[telegram] manager alert error:", type(exc).__name__, exc)
 
 
 def _chat_language(chat_id, message):

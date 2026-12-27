@@ -4,7 +4,12 @@ import uuid
 from google import genai
 from google.genai import types
 
-from app.order_flow import CURRENT_CONTEXT, confirm_order, prepare_order
+from app.order_flow import (
+    CURRENT_CONTEXT,
+    confirm_order,
+    prepare_order,
+    request_human_handoff,
+)
 from app.sheets import append_row, get_sheet
 from app.tools import _now, _read_table, check_stock, search_product
 
@@ -19,6 +24,7 @@ TOOLS = {
     "check_stock": check_stock,
     "prepare_order": prepare_order,
     "confirm_order": confirm_order,
+    "request_human_handoff": request_human_handoff,
 }
 
 SYSTEM_PROMPT = """You are a polite, friendly sales assistant for an online shop.
@@ -40,8 +46,14 @@ Rules:
    - Answer ONLY from the tool results.
 5. If a product does not exist, say politely that the shop does not have it.
    You may suggest similar products found by search_product. Never make up a product.
-6. If the customer asks for more than the available quantity, tell them the available quantity
-   and ask if they want that amount.
+6. OUT OF STOCK: If the product exists but is out of stock (available is 0, or enough is false
+   because available is 0), apologize politely and say it is out of stock right now.
+   Then call search_product with the category (for example "shoes") and offer 1-2 in-stock
+   alternatives (available > 0) with their price. Say you will let the shop staff know about
+   their request. NEVER invent a restock date or promise the item will be available.
+   The manager is notified automatically by the system.
+   If the customer asks for more than the available quantity (but available > 0), tell them
+   the available quantity and ask if they want that amount.
 7. ORDER FLOW (follow every step, in order):
    a. When the customer wants to buy: find the product with search_product and verify stock
       with check_stock. Ask how many they want if not stated.
@@ -74,6 +86,11 @@ Rules:
 9. If someone asks whether you can check the product catalog, stock, or Google Sheets,
    say yes — you can look up products, prices, and real-time stock. Then ask what
    product they are looking for. Never say you cannot access Google Sheets.
+10. HUMAN HANDOFF: If the customer asks to speak to a human, shop owner, manager, or staff,
+    or says they have a complaint, problem, refund, wrong order, or broken item, STOP the
+    sales flow (do not call search_product, prepare_order, or confirm_order). Call
+    request_human_handoff(reason="short reason") and then tell the customer politely in
+    their language that a staff member will contact them shortly. Do not argue or keep selling.
 """
 
 FALLBACK_TEXT = "សូមអភ័យទោស ខ្ញុំមិនអាចរកចម្លើយបានទេឥឡូវនេះ។ សូមព្យាយាមម្តងទៀត។"
@@ -114,7 +131,13 @@ def build_config(language):
     )
     return types.GenerateContentConfig(
         system_instruction=instruction,
-        tools=[search_product, check_stock, prepare_order, confirm_order],
+        tools=[
+            search_product,
+            check_stock,
+            prepare_order,
+            confirm_order,
+            request_human_handoff,
+        ],
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
 
@@ -161,6 +184,36 @@ def _build_contents(history, user_text):
     return contents
 
 
+def _out_of_stock_event(tool_name, result):
+    if not isinstance(result, dict):
+        return None
+    if tool_name == "check_stock":
+        if result.get("error") or "product_id" not in result:
+            return None
+        if result.get("enough") is False and int(result.get("available") or 0) <= 0:
+            return {
+                "type": "out_of_stock",
+                "product_id": str(result.get("product_id") or ""),
+                "name": str(result.get("name") or ""),
+                "requested": int(result.get("requested") or 0),
+                "available": int(result.get("available") or 0),
+            }
+    if tool_name == "prepare_order":
+        if (
+            not result.get("success")
+            and "not enough stock" in str(result.get("error") or "").lower()
+            and int(result.get("available") or 0) <= 0
+        ):
+            return {
+                "type": "out_of_stock",
+                "product_id": str(result.get("product_id") or ""),
+                "name": str(result.get("name") or ""),
+                "requested": int(result.get("requested") or 0),
+                "available": int(result.get("available") or 0),
+            }
+    return None
+
+
 def chat(
     user_text,
     user_id="local",
@@ -168,6 +221,7 @@ def chat(
     on_order_created=None,
     on_customer_form_needed=None,
     language_override=None,
+    on_manager_alert=None,
 ):
     language = (
         language_override
@@ -190,6 +244,7 @@ def chat(
     }
     token = CURRENT_CONTEXT.set(context)
     form_needed = False
+    out_of_stock_events = []
     try:
         final_text = ""
         for _ in range(MAX_TOOL_ROUNDS):
@@ -214,6 +269,9 @@ def chat(
                         result = handler(**args)
                     except Exception as exc:
                         result = {"error": f"{type(exc).__name__}: {exc}"}
+                alert = _out_of_stock_event(call.name, result)
+                if alert:
+                    out_of_stock_events.append(alert)
                 response_parts.append(
                     types.Part.from_function_response(
                         name=call.name, response={"result": result}
@@ -226,6 +284,11 @@ def chat(
         if not final_text:
             final_text = FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN
         form_needed = bool(context.get("needs_customer_form"))
+        handoff_requested = context.get("handoff_requested")
+    except Exception:
+        handoff_requested = None
+        out_of_stock_events = []
+        raise
     finally:
         CURRENT_CONTEXT.reset(token)
 
@@ -235,6 +298,25 @@ def chat(
             on_customer_form_needed()
         except Exception as exc:
             print("[agent] on_customer_form_needed error:", type(exc).__name__, exc)
+
+    alerts = []
+    seen = set()
+    for event in out_of_stock_events:
+        key = (event.get("product_id"), event.get("requested"))
+        if key not in seen:
+            seen.add(key)
+            alerts.append(event)
+    if handoff_requested:
+        alerts.append({
+            "type": "human_handoff",
+            "reason": str((handoff_requested or {}).get("reason") or ""),
+        })
+    if on_manager_alert:
+        for alert in alerts:
+            try:
+                on_manager_alert(alert)
+            except Exception as exc:
+                print("[agent] on_manager_alert error:", type(exc).__name__, exc)
     return final_text
 
 

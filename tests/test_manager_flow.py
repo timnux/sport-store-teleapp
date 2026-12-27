@@ -113,7 +113,8 @@ async def test_manager_notified_on_new_order():
     }
 
     def fake_agent_chat(text, user_id, channel, on_order_created,
-                        on_customer_form_needed=None, language_override=None):
+                        on_customer_form_needed=None, language_override=None,
+                        on_manager_alert=None):
         on_order_created(order)
         return "Order created."
 
