@@ -49,11 +49,42 @@ def _product(rec):
         "description": str(rec.get("description", "")).strip(),
     }
 
+KHMER_DIGITS = str.maketrans("០១២៣៤៥៦៧៨៩", "0123456789")
+
+KEYWORD_ALIASES = [
+    ("ស្បែកជើងស្រួយ", "sandals"),
+    ("ស្បែកជើងកីឡា", "shoes"),
+    ("ស៊ន់ដាល់", "sandals"),
+    ("សានដាល់", "sandals"),
+    ("ស្បែកជើង", "shoes"),
+    ("អាវយឺត", "shirt"),
+    ("អាវក្រៅ", "hoodie"),
+    ("អាវ", "shirt"),
+    ("ខោខូវប៊យ", "jeans"),
+    ("ខោវែង", "jeans"),
+    ("ខោ", "pants"),
+    ("មួក", "cap"),
+    ("កាបូប", "bag"),
+    ("ទំហំ", "size"),
+]
+
+
+def _has_khmer(text):
+    return any("\u1780" <= ch <= "\u17ff" for ch in str(text))
+
+
+def _search_tokens(query):
+    text = str(query or "").lower().translate(KHMER_DIGITS)
+    for khmer, english in KEYWORD_ALIASES:
+        text = text.replace(khmer, f" {english} ")
+    return [tok for tok in text.split() if tok and not _has_khmer(tok)]
+
+
 def search_product(query: str) -> list[dict]:
     """Search the product catalog by keyword (name, category, or product_id).
     Returns matching products with product_id, name, category, price, stock, reserved, available, image_url and description.
     """
-    tokens = str(query or "").lower().split()
+    tokens = _search_tokens(query)
     if not tokens:
         return []
     ws = get_sheet().worksheet("Products")
