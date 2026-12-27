@@ -21,8 +21,11 @@ SYSTEM_PROMPT = """You are a polite, friendly sales assistant for an online shop
 You serve customers in Khmer and English.
 
 Rules:
-1. Reply in the same language the customer uses (Khmer if they write Khmer, English if they write English).
-2. Be polite and concise. Use polite Khmer words such as បាទ/ចាស and សូម.
+1. LANGUAGE RULE (most important): Reply ONLY in the same language as the customer's latest message.
+   - If the customer writes in Khmer, reply ONLY in Khmer.
+   - If the customer writes in English, reply ONLY in English.
+   - Never translate, never mix languages in one reply. Product names can stay as-is.
+2. Be polite and concise. Use polite Khmer words such as បាទ/ចាស and សូម when replying in Khmer.
 3. NEVER invent prices, stock quantities, product names, or order details. Always get them from tools.
 4. For any question about products, price, or stock:
    - Call search_product first to find the product and its product_id.
@@ -40,13 +43,28 @@ Rules:
    product they are looking for. Never say you cannot access Google Sheets.
 """
 
-CONFIG = types.GenerateContentConfig(
-    system_instruction=SYSTEM_PROMPT,
-    tools=[search_product, check_stock],
-    automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-)
-
 FALLBACK_TEXT = "សូមអភ័យទោស ខ្ញុំមិនអាចរកចម្លើយបានទេឥឡូវនេះ។ សូមព្យាយាមម្តងទៀត។"
+FALLBACK_TEXT_EN = "Sorry, I cannot get an answer right now. Please try again."
+
+
+def detect_language(text):
+    for ch in str(text or ""):
+        if "\u1780" <= ch <= "\u17ff":
+            return "Khmer"
+    return "English"
+
+
+def build_config(language):
+    instruction = (
+        SYSTEM_PROMPT
+        + f"\nIMPORTANT: The customer's latest message is in {language}. "
+        + f"You MUST reply ONLY in {language}. Do not use the other language."
+    )
+    return types.GenerateContentConfig(
+        system_instruction=instruction,
+        tools=[search_product, check_stock],
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+    )
 
 
 def _conversation_id(channel, user_id):
@@ -92,6 +110,8 @@ def _build_contents(history, user_text):
 
 
 def chat(user_text, user_id="local", channel="terminal"):
+    language = detect_language(user_text)
+    config = build_config(language)
     history = load_history(channel, user_id)
     save_message(channel, user_id, "user", user_text)
     contents = _build_contents(history, user_text)
@@ -99,7 +119,7 @@ def chat(user_text, user_id="local", channel="terminal"):
     final_text = ""
     for _ in range(MAX_TOOL_ROUNDS):
         response = client.models.generate_content(
-            model=MODEL, contents=contents, config=CONFIG
+            model=MODEL, contents=contents, config=config
         )
         calls = response.function_calls or []
         if not calls:
@@ -126,9 +146,10 @@ def chat(user_text, user_id="local", channel="terminal"):
             )
         contents.append(types.Content(role="user", parts=response_parts))
     else:
-        final_text = FALLBACK_TEXT
+        final_text = FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN
 
-    final_text = final_text or FALLBACK_TEXT
+    if not final_text:
+        final_text = FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN
     save_message(channel, user_id, "assistant", final_text)
     return final_text
 
