@@ -12,7 +12,7 @@ ai-sales-assistant/
 │   ├── tools.py            # business logic: products, stock, orders
 │   ├── order_flow.py       # order draft + customer confirmation safety gate
 │   ├── agent.py            # AI agent loop (Gemini tool calling)
-│   ├── telegram_bot.py     # Telegram webhook handling
+│   ├── telegram_bot.py     # Telegram webhook + manager confirm/reject buttons
 │   ├── messenger.py        # (Step 8) Messenger webhook
 │   └── main.py             # FastAPI app (webhooks + health)
 ├── scripts/
@@ -52,6 +52,9 @@ Run from the project root:
 ```bash
 python -m tests.test_products
 python -m tests.test_tools
+python -m tests.test_manager_flow
+python -m tests.test_voice
+python -m tests.test_customer_form
 ```
 
 ## Terminal chat (Step 3)
@@ -90,6 +93,52 @@ creating an order. Only after the customer explicitly confirms on a later turn
 does `confirm_order()` create a `pending` order and reserve stock. Repeated
 confirmations return the existing order instead of creating a duplicate.
 
+## Manager confirm/reject (Step 6)
+
+Set `MANAGER_CHAT_ID` in `.env` to the manager's Telegram chat ID. To find it,
+send `/id` to the bot in a private chat; for a manager group, add the bot to
+the group and use the group's negative chat ID. Restart `uvicorn` after
+changing `.env`.
+
+When a customer confirms an order, the bot creates a `pending` order (storing
+`channel`, `customer_chat_id`, and `language` on the order) and sends the
+manager a message with the customer details, items, total, and two inline
+buttons: **Confirm** and **Reject**.
+
+- **Confirm**: sets status to `confirmed`, deducts `stock` and `reserved` by
+  the ordered quantity, removes the manager buttons, and sends the customer a
+  confirmation in the language stored on the order.
+- **Reject**: sets status to `rejected`, releases `reserved` stock (actual
+  `stock` is unchanged), removes the manager buttons, and sends the customer
+  an apology in the language stored on the order.
+- **Idempotency**: repeated clicks (double-click or stale buttons) answer the
+  callback without changing stock again or sending the customer a second
+  message. Reject after Confirm (or Confirm after Reject) is blocked.
+
+Only callbacks from `MANAGER_CHAT_ID` are accepted; other chats are rejected.
+
+## Voice messages
+
+Telegram voice notes are downloaded with the Bot API `getFile` endpoint,
+transcribed by Gemini (`transcribe_audio()` in `app/agent.py`), and passed to
+the normal text sales flow. The transcript stays in the language spoken, so
+the Khmer/English reply rule still applies. If the voice note is empty or
+transcription fails, the bot replies politely using the sender's Telegram
+`language_code`. Other non-text messages (photos, stickers, etc.) are ignored.
+
+## Customer details buttons (phone + map)
+
+When the assistant needs the customer's name, phone, or address, the Telegram
+reply keyboard shows **📞 Share phone number** and **📍 Share location (map)**
+buttons. Tapping them sends the customer's own phone number or a map pin:
+- Contact share → converted to a phone-number message for the assistant.
+- Location share → converted to a Google Maps link used as the delivery address.
+- The conversation's current language (Khmer/English) is preserved.
+- The keyboard is removed once the details are complete.
+
+A true multi-field form with a map picker inside one screen would be a Telegram
+Mini App (Phase 2); this uses Telegram's native buttons for Phase 1.
+
 ## Progress
 
 - [x] Step 1: Google Sheet + project setup
@@ -97,7 +146,7 @@ confirmations return the existing order instead of creating a duplicate.
 - [x] Step 3: AI agent loop (Gemini tool calling + 5-message memory)
 - [x] Step 4: Telegram webhook (live tested with @tim_sale_assistant_bot)
 - [x] Step 5: Order flow (draft summary, customer confirmation, pending order)
-- [ ] Step 6: Manager confirm/reject
+- [x] Step 6: Manager confirm/reject (live Confirm verified; Reject/idempotency tested)
 - [ ] Step 7: Out-of-stock + human handoff
 - [ ] Step 8: Messenger webhook
 - [ ] Step 9: Deploy + real testing

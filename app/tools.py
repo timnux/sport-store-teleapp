@@ -182,6 +182,9 @@ def _find_or_create_customer(ws, customer):
 
 def create_order(customer, items):
     customer = customer or {}
+    channel = str(customer.get("channel", "")).strip()
+    customer_chat_id = str(customer.get("chat_id", "")).strip()
+    language = str(customer.get("language", "English")).strip() or "English"
     wanted = []
     for item in items or []:
         pid = _fmt_id(item.get("product_id", ""))
@@ -258,6 +261,9 @@ def create_order(customer, items):
                 total,
                 "pending",
                 _now(),
+                channel,
+                customer_chat_id,
+                language,
             ],
             value_input_option="USER_ENTERED",
         )
@@ -268,6 +274,9 @@ def create_order(customer, items):
             "items": order_lines,
             "total": total,
             "status": "pending",
+            "channel": channel,
+            "customer_chat_id": customer_chat_id,
+            "language": language,
         }
 
 
@@ -280,6 +289,15 @@ def _get_order(sheet, order_id):
         if _fmt_id(rec.get("order_id", "")) == oid:
             return ows, cols, row_number, rec
     return ows, cols, None, None
+
+
+def _recipient(rec):
+    return {
+        "customer_chat_id": str(rec.get("customer_chat_id", "")).strip(),
+        "channel": str(rec.get("channel", "")).strip(),
+        "language": str(rec.get("language", "English")).strip() or "English",
+        "total": _num(rec.get("total")),
+    }
 
 
 def _update_product_quantities(sheet, items, stock_delta=0, reserved_delta=0):
@@ -314,14 +332,15 @@ def release_stock(order_id):
         status = str(rec.get("status", "")).strip().lower()
         if status == "rejected":
             return {"success": False, "already": True, "order_id": actual_id, "status": status,
-                    "error": "Order is already rejected"}
+                    "error": "Order is already rejected", **_recipient(rec)}
         if status != "pending":
             return {"success": False, "order_id": actual_id, "status": status,
-                    "error": f"Cannot release stock for order in status '{status}'"}
+                    "error": f"Cannot release stock for order in status '{status}'", **_recipient(rec)}
         items = json.loads(rec.get("items") or "[]")
         _update_product_quantities(sheet, items, reserved_delta=-1)
         ows.update_cell(row_number, cols["status"], "rejected")
-        return {"success": True, "order_id": actual_id, "status": "rejected", "released_items": items}
+        return {"success": True, "order_id": actual_id, "status": "rejected",
+                "released_items": items, "items": items, **_recipient(rec)}
 
 
 def update_order_status(order_id, status):
@@ -340,11 +359,12 @@ def update_order_status(order_id, status):
         current = str(rec.get("status", "")).strip().lower()
         if current == "confirmed":
             return {"success": False, "already": True, "order_id": actual_id, "status": current,
-                    "error": "Order is already confirmed"}
+                    "error": "Order is already confirmed", **_recipient(rec)}
         if current != "pending":
             return {"success": False, "order_id": actual_id, "status": current,
-                    "error": f"Cannot confirm order in status '{current}'"}
+                    "error": f"Cannot confirm order in status '{current}'", **_recipient(rec)}
         items = json.loads(rec.get("items") or "[]")
         _update_product_quantities(sheet, items, stock_delta=-1, reserved_delta=-1)
         ows.update_cell(row_number, cols["status"], "confirmed")
-        return {"success": True, "order_id": actual_id, "status": "confirmed", "items": items}
+        return {"success": True, "order_id": actual_id, "status": "confirmed",
+                "items": items, **_recipient(rec)}

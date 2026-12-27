@@ -47,6 +47,9 @@ Rules:
       with check_stock. Ask how many they want if not stated.
    b. Collect the customer's full name, phone number, and delivery address. Ask for any
       missing piece (you may ask for all three in one message). Never make up these details.
+      The interface may show buttons to share a phone number and a location on a map.
+      Treat a shared phone number as the customer's phone and a shared map link as the
+      delivery address. Still ask for any missing piece.
    c. Only after you have name, phone, address, and items, call
       prepare_order(customer_name, phone, address, items=[{product_id, qty}]).
       (Skip search_product on later turns if you already have the product_id.)
@@ -75,6 +78,25 @@ Rules:
 
 FALLBACK_TEXT = "សូមអភ័យទោស ខ្ញុំមិនអាចរកចម្លើយបានទេឥឡូវនេះ។ សូមព្យាយាមម្តងទៀត។"
 FALLBACK_TEXT_EN = "Sorry, I cannot get an answer right now. Please try again."
+
+TRANSCRIBE_PROMPT = (
+    "Transcribe this voice message exactly in the language spoken. "
+    "Return ONLY the transcribed text without quotes, labels, or translation. "
+    "If there is no speech, return an empty string."
+)
+
+
+def transcribe_audio(audio_bytes, mime_type="audio/ogg"):
+    part = types.Part.from_bytes(
+        data=audio_bytes,
+        mime_type=mime_type or "audio/ogg",
+    )
+    response = client.models.generate_content(
+        model=MODEL,
+        contents=[part, TRANSCRIBE_PROMPT],
+        config=types.GenerateContentConfig(temperature=0),
+    )
+    return (response.text or "").strip()
 
 
 def detect_language(text):
@@ -139,8 +161,19 @@ def _build_contents(history, user_text):
     return contents
 
 
-def chat(user_text, user_id="local", channel="terminal"):
-    language = detect_language(user_text)
+def chat(
+    user_text,
+    user_id="local",
+    channel="terminal",
+    on_order_created=None,
+    on_customer_form_needed=None,
+    language_override=None,
+):
+    language = (
+        language_override
+        if language_override in ("Khmer", "English")
+        else detect_language(user_text)
+    )
     config = build_config(language)
     history = load_history(channel, user_id)
     save_message(channel, user_id, "user", user_text)
@@ -149,10 +182,14 @@ def chat(user_text, user_id="local", channel="terminal"):
     context = {
         "conversation_id": _conversation_id(channel, user_id),
         "channel": channel,
+        "user_id": str(user_id),
         "user_text": user_text,
+        "language": language,
         "turn_id": uuid.uuid4().hex,
+        "on_order_created": on_order_created,
     }
     token = CURRENT_CONTEXT.set(context)
+    form_needed = False
     try:
         final_text = ""
         for _ in range(MAX_TOOL_ROUNDS):
@@ -188,10 +225,16 @@ def chat(user_text, user_id="local", channel="terminal"):
 
         if not final_text:
             final_text = FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN
+        form_needed = bool(context.get("needs_customer_form"))
     finally:
         CURRENT_CONTEXT.reset(token)
 
     save_message(channel, user_id, "assistant", final_text)
+    if form_needed and on_customer_form_needed:
+        try:
+            on_customer_form_needed()
+        except Exception as exc:
+            print("[agent] on_customer_form_needed error:", type(exc).__name__, exc)
     return final_text
 
 

@@ -37,6 +37,13 @@ def is_affirmative(text):
     return bool(_POSITIVE_RE.search(text))
 
 
+def _detect_language(text):
+    for ch in str(text or ""):
+        if "\u1780" <= ch <= "\u17ff":
+            return "Khmer"
+    return "English"
+
+
 def prepare_order(
     customer_name: str,
     phone: str,
@@ -70,6 +77,7 @@ def prepare_order(
     if not items:
         missing.append("items")
     if missing:
+        ctx["needs_customer_form"] = True
         return {
             "success": False,
             "error": "Missing required information: "
@@ -120,6 +128,8 @@ def prepare_order(
         "phone": phone_text,
         "address": addr,
         "channel": ctx.get("channel", ""),
+        "chat_id": str(ctx.get("user_id", "")).strip(),
+        "language": ctx.get("language") or _detect_language(ctx.get("user_text", "")),
     }
     signature = (
         customer["name"],
@@ -229,6 +239,19 @@ def confirm_order(draft_id: str = "") -> dict:
             **result,
             "summary": {"items": draft["items"], "total": draft["total"]},
         }
+        callback = ctx.get("on_order_created")
+        if callback:
+            try:
+                callback({
+                    **result,
+                    "customer": {
+                        "name": customer.get("name", ""),
+                        "phone": customer.get("phone", ""),
+                        "address": customer.get("address", ""),
+                    },
+                })
+            except Exception as exc:
+                print("[order_flow] on_order_created error:", type(exc).__name__, exc)
     return result
 
 
