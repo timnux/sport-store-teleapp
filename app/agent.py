@@ -1,13 +1,15 @@
 import os
+import uuid
 
 from google import genai
 from google.genai import types
 
+from app.order_flow import CURRENT_CONTEXT, confirm_order, prepare_order
 from app.sheets import append_row, get_sheet
 from app.tools import _now, _read_table, check_stock, search_product
 
 MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
-MAX_TOOL_ROUNDS = 5
+MAX_TOOL_ROUNDS = 6
 HISTORY_LIMIT = 5
 
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
@@ -15,6 +17,8 @@ client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 TOOLS = {
     "search_product": search_product,
     "check_stock": check_stock,
+    "prepare_order": prepare_order,
+    "confirm_order": confirm_order,
 }
 
 SYSTEM_PROMPT = """You are a polite, friendly sales assistant for an online shop.
@@ -38,8 +42,31 @@ Rules:
    You may suggest similar products found by search_product. Never make up a product.
 6. If the customer asks for more than the available quantity, tell them the available quantity
    and ask if they want that amount.
-7. You cannot create or confirm orders yet. If the customer wants to order, say a staff member
-   will help them with the order shortly.
+7. ORDER FLOW (follow every step, in order):
+   a. When the customer wants to buy: find the product with search_product and verify stock
+      with check_stock. Ask how many they want if not stated.
+   b. Collect the customer's full name, phone number, and delivery address. Ask for any
+      missing piece (you may ask for all three in one message). Never make up these details.
+   c. Only after you have name, phone, address, and items, call
+      prepare_order(customer_name, phone, address, items=[{product_id, qty}]).
+      (Skip search_product on later turns if you already have the product_id.)
+   d. Show the customer the order summary from the tool result: each item name, quantity,
+      unit price, and total. NEVER calculate or change the total yourself; use the total
+      returned by the tool.
+   e. Then ask the customer to confirm: in English "Do you confirm this order?" /
+      in Khmer "បញ្ជាក់ទេ?" and wait for their NEXT message.
+   f. NEVER call confirm_order in the same turn as prepare_order or before the customer
+      clearly says yes. When the customer's next message is a clear confirmation
+      (yes, ok, confirm, បាទ, ចាស, យល់ព្រម, បញ្ជាក់), call confirm_order() directly with no
+      arguments — the system uses the current draft for this conversation. Do NOT call
+      prepare_order or search_product again while the customer is confirming.
+   g. If the customer says no, wants to cancel, or wants changes (different qty, address,
+      item), do NOT call confirm_order. Make the changes with prepare_order again and ask
+      for confirmation again. If they cancel, just acknowledge. Calling prepare_order again
+      with the same details keeps the same draft.
+   h. After confirm_order succeeds, tell the customer: the order number from the tool,
+      the total, that the order status is pending, and that a staff member will confirm
+      it shortly. NEVER invent an order number, total, or status.
 8. If you are not sure about something, call a tool or say you will check. Do not guess.
 9. If someone asks whether you can check the product catalog, stock, or Google Sheets,
    say yes — you can look up products, prices, and real-time stock. Then ask what
@@ -65,7 +92,7 @@ def build_config(language):
     )
     return types.GenerateContentConfig(
         system_instruction=instruction,
-        tools=[search_product, check_stock],
+        tools=[search_product, check_stock, prepare_order, confirm_order],
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
 
@@ -119,40 +146,51 @@ def chat(user_text, user_id="local", channel="terminal"):
     save_message(channel, user_id, "user", user_text)
     contents = _build_contents(history, user_text)
 
-    final_text = ""
-    for _ in range(MAX_TOOL_ROUNDS):
-        response = client.models.generate_content(
-            model=MODEL, contents=contents, config=config
-        )
-        calls = response.function_calls or []
-        if not calls:
-            final_text = (response.text or "").strip()
-            break
-
-        contents.append(response.candidates[0].content)
-        response_parts = []
-        for call in calls:
-            args = dict(call.args or {})
-            print(f"[tool] {call.name}({args})")
-            handler = TOOLS.get(call.name)
-            if handler is None:
-                result = {"error": f"Unknown tool: {call.name}"}
-            else:
-                try:
-                    result = handler(**args)
-                except Exception as exc:
-                    result = {"error": f"{type(exc).__name__}: {exc}"}
-            response_parts.append(
-                types.Part.from_function_response(
-                    name=call.name, response={"result": result}
-                )
+    context = {
+        "conversation_id": _conversation_id(channel, user_id),
+        "channel": channel,
+        "user_text": user_text,
+        "turn_id": uuid.uuid4().hex,
+    }
+    token = CURRENT_CONTEXT.set(context)
+    try:
+        final_text = ""
+        for _ in range(MAX_TOOL_ROUNDS):
+            response = client.models.generate_content(
+                model=MODEL, contents=contents, config=config
             )
-        contents.append(types.Content(role="user", parts=response_parts))
-    else:
-        final_text = FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN
+            calls = response.function_calls or []
+            if not calls:
+                final_text = (response.text or "").strip()
+                break
 
-    if not final_text:
-        final_text = FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN
+            contents.append(response.candidates[0].content)
+            response_parts = []
+            for call in calls:
+                args = dict(call.args or {})
+                print(f"[tool] {call.name}({args})")
+                handler = TOOLS.get(call.name)
+                if handler is None:
+                    result = {"error": f"Unknown tool: {call.name}"}
+                else:
+                    try:
+                        result = handler(**args)
+                    except Exception as exc:
+                        result = {"error": f"{type(exc).__name__}: {exc}"}
+                response_parts.append(
+                    types.Part.from_function_response(
+                        name=call.name, response={"result": result}
+                    )
+                )
+            contents.append(types.Content(role="user", parts=response_parts))
+        else:
+            final_text = FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN
+
+        if not final_text:
+            final_text = FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN
+    finally:
+        CURRENT_CONTEXT.reset(token)
+
     save_message(channel, user_id, "assistant", final_text)
     return final_text
 
