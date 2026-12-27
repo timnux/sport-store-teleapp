@@ -81,7 +81,7 @@ Conversation history is stored in the `Conversations` tab (last 5 messages sent 
 - [x] Step 1: Google Sheet + project setup
 - [x] Step 2: Tools (search, stock, reserve, orders) + stock locking
 - [x] Step 3: AI agent loop (Gemini tool calling + 5-message memory)
-- [ ] Step 4: Telegram webhook (code done, waiting for bot token + live test)
+- [x] Step 4: Telegram webhook (live tested with @tim_sale_assistant_bot)
 - [ ] Step 5: Order flow
 - [ ] Step 6: Manager confirm/reject
 - [ ] Step 7: Out-of-stock + human handoff
