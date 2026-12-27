@@ -35,6 +35,9 @@ Rules:
 7. You cannot create or confirm orders yet. If the customer wants to order, say a staff member
    will help them with the order shortly.
 8. If you are not sure about something, call a tool or say you will check. Do not guess.
+9. If someone asks whether you can check the product catalog, stock, or Google Sheets,
+   say yes — you can look up products, prices, and real-time stock. Then ask what
+   product they are looking for. Never say you cannot access Google Sheets.
 """
 
 CONFIG = types.GenerateContentConfig(
