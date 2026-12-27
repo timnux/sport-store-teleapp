@@ -6,7 +6,7 @@ import httpx
 from app.agent import chat as agent_chat, detect_language, transcribe_audio
 from app.order_flow import clear_draft
 from app.sheets import get_sheet
-from app.tools import update_order_status
+from app.tools import _read_table, update_order_status
 
 TELEGRAM_API = "https://api.telegram.org"
 WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
@@ -529,6 +529,28 @@ async def _process_user_text(chat_id, text, language_override=None):
             await send_message(chat_id, f"Your chat ID is: {chat_id}")
         except Exception as exc:
             print("[telegram] error:", type(exc).__name__, exc)
+        return
+
+    if text.startswith("/products"):
+        # List all products with details and images if available
+        from app.tools import search_product
+        ws = get_sheet().worksheet("Products")
+        _, rows = _read_table(ws)
+        lines = ["📋 Product Catalog:"]
+        for _, rec in rows:
+            pid = _fmt_id(rec.get("product_id", ""))
+            name = str(rec.get("name", "")).strip()
+            price = _num(rec.get("price"))
+            stock = int(_num(rec.get("stock")))
+            reserved = int(_num(rec.get("reserved")))
+            available = max(0, stock - reserved)
+            category = str(rec.get("category", "")).strip()
+            img = rec.get("image_url", "") or ""
+            img_marker = "📷" if (_is_image_url(img) and img) else "📦"
+            lines.append(f"{img_marker} {pid}: {name} | តម្លៃ: ${price} | Stock: {available}/{stock}")
+        # Send as multiple messages if too long
+        msg = "\n".join(lines)
+        await send_message(chat_id, msg)
         return
 
     if text.startswith("/mark_paid"):

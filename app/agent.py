@@ -123,6 +123,10 @@ def detect_language(text):
     return "English"
 
 
+def _is_image_url(url):
+    return str(url or "").strip().lower().startswith(("http://", "https://"))
+
+
 def build_config(language):
     instruction = (
         SYSTEM_PROMPT
