@@ -246,12 +246,17 @@ docker compose up -d --build
   project folder (mounted read-only into the container).
 - View logs: `docker compose logs -f`; stop: `docker compose down`.
 
-**Switch back to Railway** (webhook mode):
+**Quick switcher** (one command each way):
 
 ```bash
-docker compose down
-python -m scripts.set_telegram_webhook https://web-production-62b7c334.up.railway.app
+./switch.sh local    # start Docker local bot (polling), takes over from Railway
+./switch.sh cloud    # stop Docker, re-register the Railway webhook
+./switch.sh status   # show which mode is active + local/cloud health
 ```
+
+Equivalent without the wrapper: `python -m scripts.switch_server local|cloud|status`.
+The cloud URL defaults to the Railway URL above; override with
+`CLOUD_URL=https://other.up.railway.app` or `./switch.sh cloud <url>`.
 
 (While local Docker is running, the webhook is deleted so Railway does not
 receive messages; run the two commands above to hand control back. The
