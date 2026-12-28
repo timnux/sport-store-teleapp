@@ -226,6 +226,38 @@ Start the server as usual and open `http://localhost:8000/shop/`:
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
+## Run locally with Docker (one command, no tunnel)
+
+If you want to stop using Railway (e.g. billing) and run the bot on your own
+machine, Docker Compose starts everything with long polling (no public URL or
+tunnel needed):
+
+```bash
+docker compose up -d --build
+```
+
+- The bot uses Telegram `getUpdates` long polling, so no webhook URL/tunnel is
+  required. On start it calls `deleteWebhook` (takes over from Railway) and
+  polls for messages/callbacks using the same `handle_update` code.
+- The web shop is also served locally at `http://localhost:8000/shop/`
+  (health: `http://localhost:8000/health`).
+- Requires `.env` (with `TELEGRAM_BOT_TOKEN`, `GEMINI_API_KEY`,
+  `GOOGLE_SHEET_ID`, `MANAGER_CHAT_ID`, ...) and `service_account.json` in the
+  project folder (mounted read-only into the container).
+- View logs: `docker compose logs -f`; stop: `docker compose down`.
+
+**Switch back to Railway** (webhook mode):
+
+```bash
+docker compose down
+python -m scripts.set_telegram_webhook https://web-production-62b7c334.up.railway.app
+```
+
+(While local Docker is running, the webhook is deleted so Railway does not
+receive messages; run the two commands above to hand control back. The
+Telegram Mini App menu button still points at the Railway `/shop/` URL — open
+`http://localhost:8000/shop/` in a browser when running locally.)
+
 ## Deploy to Railway (Step 9)
 
 The app runs on any host that can run `uvicorn`; `Procfile` already starts it
