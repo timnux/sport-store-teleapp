@@ -128,6 +128,19 @@ buttons: **Confirm** and **Reject**.
 
 Only callbacks from `MANAGER_CHAT_ID` are accepted; other chats are rejected.
 
+## Bot commands
+
+Commands are case-insensitive (`/Id`, `/PRODUCTS`, ...).
+
+- `/start`, `/help` — welcome text.
+- `/id` — show your Telegram chat ID.
+- `/products` — list all products with stock (and photos when `image_url` is set).
+- `/set_stock <product_id or name> <quantity>` — **manager only**: set a
+  product's stock (e.g. `/set_stock 010 10` or `/set_stock Sandal 10`).
+  Blocked if quantity is below the reserved amount.
+- `/mark_paid <order_id>` — **manager only**: mark an order paid and notify
+  the customer.
+
 ## Voice messages
 
 Telegram voice notes are downloaded with the Bot API `getFile` endpoint,

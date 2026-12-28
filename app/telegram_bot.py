@@ -6,7 +6,7 @@ import httpx
 from app.agent import chat as agent_chat, detect_language, transcribe_audio, _is_image_url
 from app.order_flow import clear_draft
 from app.sheets import get_sheet
-from app.tools import _fmt_id, _num, _read_table, update_order_status
+from app.tools import KHMER_DIGITS, _fmt_id, _num, _read_table, update_order_status
 
 TELEGRAM_API = "https://api.telegram.org"
 WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
@@ -560,21 +560,25 @@ async def notify_manager_handoff(reason, chat_id, user_text, channel="telegram")
 
 
 async def _process_user_text(chat_id, text, language_override=None):
-    if text.startswith("/start") or text.startswith("/help"):
+    stripped = str(text or "").strip()
+    parts = stripped.split()
+    cmd = parts[0].split("@")[0].lower() if parts else ""
+
+    if cmd in ("/start", "/help"):
         try:
             await send_message(chat_id, WELCOME_TEXT)
         except Exception as exc:
             print("[telegram] error:", type(exc).__name__, exc)
         return
 
-    if text.startswith("/id"):
+    if cmd == "/id":
         try:
             await send_message(chat_id, f"Your chat ID is: {chat_id}")
         except Exception as exc:
             print("[telegram] error:", type(exc).__name__, exc)
         return
 
-    if text.startswith("/products"):
+    if cmd == "/products":
         # List all products with details; send product images as photos.
         ws = get_sheet().worksheet("Products")
         _, rows = _read_table(ws)
@@ -605,14 +609,74 @@ async def _process_user_text(chat_id, text, language_override=None):
                 print("[telegram] sendPhoto error:", type(exc).__name__, exc)
         return
 
-    if text.startswith("/mark_paid"):
+    if cmd == "/set_stock":
+        # Manager-only: /set_stock <product_id or name> <quantity>
+        manager_chat_id = _manager_chat_id()
+        if not manager_chat_id or str(chat_id).strip() != str(manager_chat_id).strip():
+            await send_message(chat_id, "❌ Not authorized. This command is for the manager only.")
+            return
+        if len(parts) < 3:
+            await send_message(
+                chat_id,
+                "Usage: /set_stock <product_id or name> <quantity>\n"
+                "Examples: /set_stock 010 10  or  /set_stock Sandal 10",
+            )
+            return
+        qty_raw = parts[-1].translate(KHMER_DIGITS)
+        try:
+            qty = int(qty_raw)
+            if qty < 0:
+                raise ValueError
+        except ValueError:
+            await send_message(chat_id, f"❌ Quantity must be a non-negative whole number: {parts[-1]}")
+            return
+        query = " ".join(parts[1:-1]).strip()
+        try:
+            ws = get_sheet().worksheet("Products")
+            headers, rows = _read_table(ws)
+            matches = []
+            query_low = query.lower()
+            for row_number, rec in rows:
+                pid = _fmt_id(rec.get("product_id", ""))
+                name = str(rec.get("name", "")).strip()
+                if (pid == _fmt_id(query)) or (name.lower() == query_low) or (query_low in name.lower()):
+                    matches.append((row_number, pid, name, rec))
+            if not matches:
+                await send_message(chat_id, f"❌ Product not found: {query}")
+                return
+            if len(matches) > 1:
+                listing = "\n".join(f"• {pid}: {name}" for _, pid, name, _ in matches)
+                await send_message(
+                    chat_id,
+                    f"Multiple products match \"{query}\". Use the product ID:\n{listing}",
+                )
+                return
+            row_number, pid, name, rec = matches[0]
+            reserved = int(_num(rec.get("reserved")))
+            if qty < reserved:
+                await send_message(
+                    chat_id,
+                    f"❌ Cannot set stock below reserved quantity ({reserved}) for {pid} {name}.",
+                )
+                return
+            stock_col = headers.index("stock") + 1
+            ws.update_cell(row_number, stock_col, qty)
+            await send_message(
+                chat_id,
+                f"✅ Stock updated: {pid} {name} → stock {qty} (reserved {reserved}, available {qty - reserved})",
+            )
+        except Exception as exc:
+            print("[telegram] set_stock error:", type(exc).__name__, exc)
+            await send_message(chat_id, f"❌ Failed to update stock: {type(exc).__name__}")
+        return
+
+    if cmd == "/mark_paid":
         # Only the manager can use this command
         manager_chat_id = _manager_chat_id()
         if not manager_chat_id or str(chat_id).strip() != str(manager_chat_id).strip():
             await send_message(chat_id, "❌ Not authorized. This command is for the manager only.")
             return
         # Extract order_id from command: /mark_paid 001
-        parts = text.split()
         if len(parts) < 2:
             await send_message(chat_id, "Usage: /mark_paid <order_id>")
             return
