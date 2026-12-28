@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 import threading
@@ -5,14 +6,42 @@ import uuid
 from contextvars import ContextVar
 from typing import TypedDict
 
+from app import state_store
 from app.tools import KHMER_DIGITS, _fmt_id, check_stock, create_order
 
 logger = logging.getLogger(__name__)
+
+DRAFT_PREFIX = "order_draft:"
 
 CURRENT_CONTEXT = ContextVar("current_context", default=None)
 
 _DRAFTS = {}
 _DRAFTS_LOCK = threading.Lock()
+
+
+def _draft_key(conversation_id):
+    return f"{DRAFT_PREFIX}{conversation_id}"
+
+
+def _load_draft_locked(conversation_id):
+    draft = _DRAFTS.get(conversation_id)
+    if draft is not None:
+        return draft
+    persisted = state_store.get_json(_draft_key(conversation_id))
+    if isinstance(persisted, dict):
+        _DRAFTS[conversation_id] = persisted
+        return persisted
+    return None
+
+
+def _save_draft_locked(conversation_id, draft):
+    _DRAFTS[conversation_id] = draft
+    state_store.set_json(_draft_key(conversation_id), draft)
+
+
+def _delete_draft_locked(conversation_id):
+    _DRAFTS.pop(conversation_id, None)
+    state_store.delete_state(_draft_key(conversation_id))
 
 _NEGATIVE_RE = re.compile(
     r"\b(no|nope|not|cancel|stop|don'?t|do not|wrong)\b|មិន|កុំ|ទេ|បោះបង់|ខុស",
@@ -134,15 +163,19 @@ def prepare_order(
         "chat_id": str(ctx.get("user_id", "")).strip(),
         "language": ctx.get("language") or _detect_language(ctx.get("user_text", "")),
     }
-    signature = (
-        customer["name"],
-        customer["phone"],
-        customer["address"],
-        tuple((item["product_id"], item["qty"]) for item in lines),
+    signature = json.dumps(
+        [
+            customer["name"],
+            customer["phone"],
+            customer["address"],
+            [[item["product_id"], item["qty"]] for item in lines],
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
     )
 
     with _DRAFTS_LOCK:
-        existing = _DRAFTS.get(conversation_id)
+        existing = _load_draft_locked(conversation_id)
         if (
             existing
             and existing.get("status") == "pending_confirmation"
@@ -159,7 +192,7 @@ def prepare_order(
                 "prepared_turn": ctx.get("turn_id"),
                 "signature": signature,
             }
-            _DRAFTS[conversation_id] = draft
+            _save_draft_locked(conversation_id, draft)
 
     return {
         "success": True,
@@ -199,7 +232,7 @@ def confirm_order(draft_id: str = "") -> dict:
         }
 
     with _DRAFTS_LOCK:
-        draft = _DRAFTS.get(conversation_id)
+        draft = _load_draft_locked(conversation_id)
         if not draft:
             return {
                 "success": False,
@@ -224,18 +257,33 @@ def confirm_order(draft_id: str = "") -> dict:
         if draft["status"] == "confirming":
             return {"success": False, "error": "This order is already being processed."}
         draft["status"] = "confirming"
+        _save_draft_locked(conversation_id, draft)
         customer = dict(draft["customer"])
         items = [dict(i) for i in draft["items"]]
 
-    result = create_order(customer, items)
+    try:
+        result = create_order(customer, items)
+    except Exception:
+        with _DRAFTS_LOCK:
+            if _DRAFTS.get(conversation_id) is draft:
+                draft["status"] = "pending_confirmation"
+                draft["last_error"] = {
+                    "success": False,
+                    "error": "Order creation failed before completion.",
+                }
+                _save_draft_locked(conversation_id, draft)
+        raise
 
     with _DRAFTS_LOCK:
-        if result.get("success"):
-            draft["status"] = "confirmed"
-            draft["order"] = result
-        else:
-            draft["status"] = "pending_confirmation"
-            draft["last_error"] = result
+        if _DRAFTS.get(conversation_id) is draft:
+            if result.get("success"):
+                draft["status"] = "confirmed"
+                draft["order"] = result
+                draft.pop("last_error", None)
+            else:
+                draft["status"] = "pending_confirmation"
+                draft["last_error"] = result
+            _save_draft_locked(conversation_id, draft)
 
     if result.get("success"):
         result = {
@@ -262,7 +310,7 @@ def clear_draft(conversation_id):
     if not conversation_id:
         return
     with _DRAFTS_LOCK:
-        _DRAFTS.pop(conversation_id, None)
+        _delete_draft_locked(conversation_id)
 
 
 def request_human_handoff(reason: str = "") -> dict:
@@ -274,7 +322,7 @@ def request_human_handoff(reason: str = "") -> dict:
     conversation_id = ctx.get("conversation_id")
     if conversation_id:
         with _DRAFTS_LOCK:
-            _DRAFTS.pop(conversation_id, None)
+            _delete_draft_locked(conversation_id)
     ctx["handoff_requested"] = {"reason": str(reason or "").strip()}
     return {
         "success": True,
@@ -289,3 +337,4 @@ def request_human_handoff(reason: str = "") -> dict:
 def clear_drafts():
     with _DRAFTS_LOCK:
         _DRAFTS.clear()
+        state_store.delete_prefix(DRAFT_PREFIX)

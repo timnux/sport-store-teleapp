@@ -99,3 +99,28 @@ As a **production-ready system** for paying customers, it's **around 6/10** toda
 - Shop Mini App Khmer localization; product image URLs; search/filter.
 - Structured log shipping/error monitoring (e.g. Sentry); automated Sheet backups.
 - Real DB transactions (Supabase/Postgres) before scaling beyond one instance.
+
+---
+
+## Session 2 — Abuse protection + durable state (completed 2026-12-28)
+
+### Done
+- **Rate limits (`app/rate_limit.py`):** thread-safe fixed-window limiter configurable by env.
+  - `POST /api/orders`: per client IP (`X-Forwarded-For` first hop → `X-Real-IP` → socket peer), `429` + `Retry-After`.
+  - `POST /api/shop/orders`: per verified Telegram user, `429` + `Retry-After` + localized Khmer/English detail.
+  - Telegram per-chat throttle in `_process_user_text` (and before voice download/transcription): polite Khmer/English notice, no Gemini call; `/set_stock` and `/mark_paid` exempt.
+  - Global daily Gemini cap (`GEMINI_DAILY_CALL_LIMIT`, default 500; `0` disables) consumed before every attempt including retries; `GeminiQuotaExceeded` is non-retryable and maps to the existing localized fallback/voice error.
+- **Durable state (`app/state_store.py`):** auto-created `State` tab (`key, value, updated_at`, JSON) with in-memory cache and best-effort fallback (logs warning, 30s retry cooldown, never raises).
+  - Telegram update dedupe persisted (newest 500 ids) with fast in-memory path; survives Railway restarts.
+  - Order drafts persisted on `prepare_order`, `confirm_order`, `clear_draft`, `request_human_handoff`, `clear_drafts`; reload after restart; confirmation remains idempotent across restarts; `create_order` exception resets draft for retry.
+- **Tests:** added `tests/test_rate_limits.py` (window/env, per-IP/user/chat, 429s, Khmer/English throttle, voice throttle, Gemini cap, fallback) and `tests/test_state_persistence.py` (State tab upsert/delete, offline fallback, dedupe across cache reset/prune, draft across restarts, idempotent confirm, clear/handoff). Offline suite now **14/14 modules**; `ruff check app tests scripts` clean.
+- **Docs/config:** `.env.example` + README updated with limit/state env vars, behavior and `State` tab.
+
+### Operational notes / limits
+- Rate-limit buckets and the daily Gemini counter are per process (UTC day); fine for one Railway instance, needs shared storage when scaling out (Session 4).
+- Sheets remains the temporary DB: process-local `LOCK` + read-modify-write; rare crash mid-confirm needs manual check until Postgres transactions.
+- `State` persistence adds one small Sheets write per Telegram update; monitor Sheets API quotas during the pilot.
+
+### Still open for next sessions
+- **Session 3:** Khmer Shop Mini App UI, product images, search/filter, empty/loading states, real mobile UX test.
+- **Session 4:** Supabase/Postgres transactions, monitoring/error alerts (e.g. Sentry), automated Sheets backups, secrets rotation, real 5-person Telegram pilot, Messenger live testing.

@@ -7,12 +7,14 @@ from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 
+from app import rate_limit
 from app.order_flow import (
     CURRENT_CONTEXT,
     confirm_order,
     prepare_order,
     request_human_handoff,
 )
+from app.rate_limit import GeminiQuotaExceeded
 from app.sheets import append_row, get_sheet
 from app.tools import _now, _read_table, check_stock, search_product
 
@@ -134,6 +136,9 @@ def _is_transient_gemini_error(exc):
 def _generate_content(contents, config):
     attempts = max(1, int(GEMINI_MAX_ATTEMPTS))
     for attempt in range(1, attempts + 1):
+        # Count every outgoing Gemini request (including retries) against the
+        # daily cap. Quota exhaustion is non-retryable and handled by callers.
+        rate_limit.consume_gemini_call()
         try:
             return client.models.generate_content(
                 model=MODEL, contents=contents, config=config
@@ -337,6 +342,9 @@ def chat(
 
             if not final_text:
                 final_text = FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN
+        except GeminiQuotaExceeded as exc:
+            logger.warning("[agent] daily Gemini call cap reached: %s", exc)
+            final_text = FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN
         except Exception as exc:
             # Never leave the customer without a reply when Gemini is down.
             logger.exception("[agent] error: %s: %s", type(exc).__name__, exc)

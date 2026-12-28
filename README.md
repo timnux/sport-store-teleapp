@@ -17,6 +17,8 @@ ai-sales-assistant/
 │   ├── web_orders.py       # web checkout validation → create_order
 │   ├── payments.py         # mark order paid + customer notification
 │   ├── alerts.py           # persistent Alerts tab (handoff / out-of-stock)
+│   ├── rate_limit.py       # per-IP/user/chat limits + daily Gemini call cap
+│   ├── state_store.py      # persistent State tab (update dedupe + drafts)
 │   ├── telegram_auth.py    # Telegram Mini App initData HMAC verification
 │   ├── shop_api.py         # /api/shop/* customer Mini App API
 │   ├── logging_config.py   # stdlib logging setup (LOG_LEVEL)
@@ -56,7 +58,8 @@ cp .env.example .env    # then fill in values
 
 Put your Google service account JSON in `service_account.json`, share the Sheet
 with the service account email as Editor, and create the tabs:
-`Products`, `Customers`, `Orders`, `Conversations`.
+`Products`, `Customers`, `Orders`, `Conversations`. The `Alerts` and `State`
+tabs are created automatically on first use.
 
 Keep these tabs as plain cell ranges — **do not convert them to Google Sheets
 Tables** (`Insert > Table`). Tables override the header row and number formats
@@ -66,7 +69,7 @@ Tables** (`Insert > Table`). Tables override the header row and number formats
 
 ```bash
 pip install -r requirements-dev.txt
-python scripts/run_tests.py       # offline suite (all tests mocked, no live APIs)
+python scripts/run_tests.py       # offline suite (14 modules, all mocked, no live APIs)
 ruff check app tests scripts      # lint
 ```
 
@@ -79,6 +82,47 @@ be run with `python -m tests.test_<name>`.
 Production logs use Python's standard `logging` module (no `print()` in
 production paths); set `LOG_LEVEL` (default `INFO`, e.g. `WARNING` or `DEBUG`)
 in `.env` / Railway Variables to control verbosity.
+
+## Abuse protection & durable state
+
+### Rate limits and AI spend cap
+
+All limits are configurable per environment (defaults in `.env.example`):
+
+| Variable | Default | Purpose |
+|---|---:|---|
+| `WEB_ORDER_RATE_LIMIT` / `WEB_ORDER_RATE_WINDOW` | `10` / `600`s | `POST /api/orders` attempts per client IP (`X-Forwarded-For` first hop, then `X-Real-IP`, then socket peer) |
+| `SHOP_ORDER_RATE_LIMIT` / `SHOP_ORDER_RATE_WINDOW` | `10` / `600`s | `POST /api/shop/orders` attempts per verified Telegram user |
+| `TELEGRAM_RATE_LIMIT` / `TELEGRAM_RATE_WINDOW` | `20` / `60`s | Telegram messages per chat |
+| `GEMINI_DAILY_CALL_LIMIT` | `500` | Daily Gemini API calls across all users; `0` disables AI calls |
+| `STATE_STORE_RETRY_SECONDS` | `30` | Cooldown before retrying Sheets after a persistent-state failure |
+
+- Over-limit checkout requests return HTTP `429` with `Retry-After` and a
+  localized detail (Khmer for `km` Telegram users, English otherwise).
+- Over-limit Telegram text/voice messages get a polite Khmer/English notice in
+  the customer's language and never call Gemini or download/transcribe voice.
+  Manager commands `/set_stock` and `/mark_paid` bypass the per-chat throttle.
+- Every Gemini request (including transient-error retries) consumes one call
+  from the daily cap. When exhausted, `GeminiQuotaExceeded` is non-retryable and
+  the existing localized fallback/voice error reply is used.
+- Limiter state and the daily Gemini counter are per process (UTC day). Railway
+  currently runs one instance; a multi-instance deployment will need a shared
+  store (see Supabase/Postgres migration).
+
+### Persistent update dedupe & order drafts
+
+- `app/state_store.py` uses an auto-created `State` tab
+  (`key, value, updated_at`; JSON values) with an in-memory cache and a
+  best-effort fallback: if Sheets is unavailable, operations keep working from
+  memory and log a warning, with a retry cooldown.
+- Telegram `update_id`s are deduplicated in memory (fast path) and persisted in
+  `State` (newest 500 kept), so webhook retries after a Railway restart do not
+  re-process old updates.
+- Order drafts are saved on `prepare_order`, `confirm_order`, `clear_draft` and
+  human handoff, and reloaded from `State` after a restart. Confirming an
+  already-confirmed draft still returns the existing order (idempotent).
+- State tab rows only store small state keys (`telegram:seen_update_ids`,
+  `order_draft:<conversation_id>`); stock/orders remain in their normal tabs.
 
 ## Terminal chat (Step 3)
 
@@ -239,7 +283,8 @@ The FastAPI app also serves a product catalog web page with a cart and checkout:
   `create_order()` used by Telegram/Messenger (reserves stock, status
   `pending`, customer saved with channel `web`). The manager gets the usual
   Telegram Confirm/Reject buttons. Returns `409` when stock is insufficient,
-  `400` for invalid customer fields, `422` for malformed bodies.
+  `400` for invalid customer fields, `422` for malformed bodies, `429`
+  (with `Retry-After`) when the per-IP order limit is exceeded.
 - `GET /api/orders/{order_id}` — `{"order_id", "status"}`; the page polls it
   while the order is pending.
 - `GET /shop/` — HTML/CSS/JS catalog page (`web/`) that loads `/api/products`,
@@ -290,7 +335,8 @@ Mini App chrome.
   Confirm/Reject buttons) and returns
   `{"ok": true, "order": {"order_id", "items", "total", "status",
   "payment_status": "unpaid"}}`. `400` invalid customer fields, `409`
-  stock/product error, `422` malformed body.
+  stock/product error, `422` malformed body, `429` (with `Retry-After`) when
+  the per-Telegram-user order limit is exceeded.
 
 **Mini App UI**
 
@@ -369,6 +415,11 @@ on `$PORT`. Railway steps:
    - `GEMINI_API_KEY`, `GEMINI_MODEL`
    - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`, `MANAGER_CHAT_ID`
    - `MESSENGER_PAGE_ACCESS_TOKEN`, `MESSENGER_VERIFY_TOKEN`, `MESSENGER_PAGE_ID`
+   - Tuning (optional, defaults in `.env.example`): `LOG_LEVEL`,
+     `WEB_ORDER_RATE_LIMIT`, `WEB_ORDER_RATE_WINDOW`,
+     `SHOP_ORDER_RATE_LIMIT`, `SHOP_ORDER_RATE_WINDOW`,
+     `TELEGRAM_RATE_LIMIT`, `TELEGRAM_RATE_WINDOW`,
+     `GEMINI_DAILY_CALL_LIMIT`, `STATE_STORE_RETRY_SECONDS`
 4. Wait for the deploy to go green, then check `https://<your-app>/health`.
 5. Re-point the webhooks at the Railway URL (no more ngrok):
    ```bash

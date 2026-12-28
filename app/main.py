@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 
+from app import rate_limit
 from app.logging_config import configure_logging
 from app.messenger import dispatch_events
 from app.messenger import verify_webhook as messenger_verify_webhook
@@ -45,7 +46,16 @@ async def notify_web_order(order):
 
 
 @app.post("/api/orders")
-async def api_create_order(payload: OrderIn, background_tasks: BackgroundTasks):
+async def api_create_order(
+    payload: OrderIn, background_tasks: BackgroundTasks, request: Request
+):
+    decision = rate_limit.check_web_order(rate_limit.client_ip_from_request(request))
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many order attempts. Please wait and try again.",
+            headers={"Retry-After": str(decision.retry_after)},
+        )
     try:
         order = await asyncio.to_thread(place_web_order, payload)
     except WebOrderError as exc:

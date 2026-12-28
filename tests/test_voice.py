@@ -2,11 +2,16 @@ import asyncio
 import os
 from unittest.mock import patch
 
+import app.state_store as state_store
 import app.telegram_bot as tb
 
 
 async def fake_mention_photos(chat_id, text):
     return None
+
+
+# Keep legacy bot tests offline: no State tab reads/writes.
+state_store.get_sheet = lambda: None
 
 
 class FakeResponse:

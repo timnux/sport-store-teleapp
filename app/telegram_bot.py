@@ -4,6 +4,7 @@ import os
 
 import httpx
 
+from app import rate_limit, state_store
 from app.agent import (
     FALLBACK_TEXT,
     FALLBACK_TEXT_EN,
@@ -62,6 +63,17 @@ HANDOFF_REPLY = {
     ),
 }
 
+THROTTLE_TEXT = {
+    "Khmer": (
+        "សូមអភ័យទោស អ្នកបានផ្ញើសារច្រើនពេក។ "
+        "សូមរង់ចាំបន្តិច ហើយព្យាយាមម្តងទៀត។"
+    ),
+    "English": (
+        "Sorry, you are sending messages too quickly. "
+        "Please wait a moment and try again."
+    ),
+}
+
 HANDOFF_KEYWORDS_EN = (
     "owner",
     "manager",
@@ -114,7 +126,6 @@ CUSTOMER_MESSAGES = {
     ),
 }
 
-_seen_update_ids = set()
 _last_language = {}
 
 
@@ -146,15 +157,10 @@ def _money(value):
 
 
 def is_duplicate_update(update):
-    update_id = update.get("update_id")
+    update_id = (update or {}).get("update_id")
     if update_id is None:
         return False
-    if update_id in _seen_update_ids:
-        return True
-    _seen_update_ids.add(update_id)
-    if len(_seen_update_ids) > 1000:
-        _seen_update_ids.clear()
-    return False
+    return state_store.remember_update(update_id)
 
 
 async def _post(method, payload):
@@ -565,10 +571,30 @@ async def notify_manager_handoff(reason, chat_id, user_text, channel="telegram")
     return await send_message(manager_chat_id, text)
 
 
-async def _process_user_text(chat_id, text, language_override=None):
+def _throttle_language(chat_id, text, language_override):
+    if language_override in ("Khmer", "English"):
+        return language_override
+    if detect_language(text) == "Khmer":
+        return "Khmer"
+    return _last_language.get(str(chat_id)) or "English"
+
+
+async def _process_user_text(chat_id, text, language_override=None, skip_rate_limit=False):
     stripped = str(text or "").strip()
     parts = stripped.split()
     cmd = parts[0].split("@")[0].lower() if parts else ""
+
+    # Per-chat throttle: manager commands are always allowed so the shop owner
+    # can confirm/reject/set stock even while a customer chat is being spammed.
+    if not skip_rate_limit and cmd not in ("/set_stock", "/mark_paid"):
+        decision = rate_limit.check_telegram_message(str(chat_id))
+        if not decision.allowed:
+            language = _throttle_language(chat_id, text, language_override)
+            try:
+                await send_message(chat_id, THROTTLE_TEXT[language])
+            except Exception as exc:
+                logger.warning("[telegram] throttle notice error: %s: %s", type(exc).__name__, exc)
+            return
 
     if cmd in ("/start", "/help"):
         try:
@@ -839,6 +865,13 @@ async def handle_voice_message(chat_id, message, voice):
     if not file_id:
         return
 
+    # Throttle before downloading/transcribing so voice spam cannot burn Gemini
+    # quota. The transcribed text is then passed through without a second count.
+    decision = rate_limit.check_telegram_message(str(chat_id))
+    if not decision.allowed:
+        await send_message(chat_id, THROTTLE_TEXT[language])
+        return
+
     try:
         audio_bytes = await download_telegram_file(file_id)
     except Exception as exc:
@@ -863,11 +896,11 @@ async def handle_voice_message(chat_id, message, voice):
         return
 
     logger.info("[telegram] voice transcribed, chars: %d", len(transcript))
-    await _process_user_text(chat_id, transcript)
+    await _process_user_text(chat_id, transcript, skip_rate_limit=True)
 
 
 async def handle_update(update):
-    if is_duplicate_update(update):
+    if await asyncio.to_thread(is_duplicate_update, update):
         return
 
     callback_query = update.get("callback_query")

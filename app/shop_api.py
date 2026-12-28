@@ -12,6 +12,7 @@ import logging
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
 
+from app import rate_limit
 from app.sheets import get_sheet
 from app.telegram_auth import InitDataError, verify_init_data
 from app.telegram_bot import notify_manager_new_order
@@ -153,6 +154,19 @@ async def shop_create_order(
     user=Depends(get_current_customer),
 ):
     """Place an order as the verified Telegram user (chat id comes from initData)."""
+    decision = rate_limit.check_shop_order(user.get("id"))
+    if not decision.allowed:
+        is_khmer = str(user.get("language_code") or "").strip().lower().startswith("km")
+        detail = (
+            "អ្នកបានធ្វើសំណើច្រើនពេក។ សូមរង់ចាំបន្តិច ហើយព្យាយាមម្តងទៀត។"
+            if is_khmer
+            else "Too many order attempts. Please wait and try again."
+        )
+        raise HTTPException(
+            status_code=429,
+            detail=detail,
+            headers={"Retry-After": str(decision.retry_after)},
+        )
     try:
         order = await asyncio.to_thread(place_shop_order, user, payload)
     except WebOrderError as exc:
