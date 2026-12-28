@@ -42,7 +42,7 @@ function errorMessage(data, fallback) {
   return fallback;
 }
 
-async function request(path, { method = "GET", body, query } = {}) {
+async function request(path, { method = "GET", body, query, rawBody, contentType } = {}) {
   const initData = getInitData();
   if (!initData) {
     throw new ApiError("Open this dashboard from Telegram.", 401);
@@ -58,16 +58,18 @@ async function request(path, { method = "GET", body, query } = {}) {
     const qs = params.toString();
     if (qs) url += `?${qs}`;
   }
+  const headers = { "X-Telegram-Init-Data": initData };
+  let payload;
+  if (rawBody !== undefined) {
+    headers["Content-Type"] = contentType || "application/octet-stream";
+    payload = rawBody;
+  } else if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    payload = JSON.stringify(body);
+  }
   let response;
   try {
-    response = await fetch(url, {
-      method,
-      headers: {
-        "X-Telegram-Init-Data": initData,
-        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-      },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
+    response = await fetch(url, { method, headers, body: payload });
   } catch {
     throw new ApiError("Network error. Please try again.", 0);
   }
@@ -98,6 +100,12 @@ export const api = {
     request(`/products/${encodeURIComponent(productId)}`, {
       method: "PATCH",
       body: changes,
+    }),
+  uploadProductImage: (productId, file) =>
+    request(`/products/${encodeURIComponent(productId)}/image`, {
+      method: "POST",
+      rawBody: file,
+      contentType: file.type || "application/octet-stream",
     }),
   customers: (q) => request("/customers", { query: { q } }),
   alerts: (status) => request("/alerts", { query: { status } }),

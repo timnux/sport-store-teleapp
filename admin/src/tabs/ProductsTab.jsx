@@ -30,6 +30,8 @@ export default function ProductsTab({ notify }) {
   const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -53,12 +55,53 @@ export default function ProductsTab({ notify }) {
     setEditingId(product.product_id);
     setForm(toForm(product));
     setSaveError("");
+    setUploadError("");
   }
 
   function cancelEdit() {
     setEditingId(null);
     setForm(null);
     setSaveError("");
+    setUploadError("");
+  }
+
+  async function uploadImage(event, product) {
+    const input = event.target;
+    const file = input.files && input.files[0];
+    input.value = "";
+    if (!file || uploading) return;
+    const allowed = ["image/jpeg", "image/png", "image/webp"];
+    if (!allowed.includes(file.type)) {
+      setUploadError("Choose a JPEG, PNG or WebP image.");
+      return;
+    }
+    if (file.size === 0) {
+      setUploadError("Image file is empty.");
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setUploadError("Image is too large (max 5 MB).");
+      return;
+    }
+    setUploading(true);
+    setUploadError("");
+    try {
+      const data = await api.uploadProductImage(product.product_id, file);
+      const updated = data.product;
+      setProducts((list) =>
+        list.map((item) => (item.product_id === product.product_id ? updated : item)),
+      );
+      setForm((current) =>
+        current
+          ? { ...current, image_url: updated.image_url || data.image_url || "" }
+          : current,
+      );
+      notify(`Image uploaded for product ${product.product_id}.`);
+    } catch (err) {
+      setUploadError(err.message || "Could not upload image.");
+    } finally {
+      setUploading(false);
+    }
   }
 
   function setField(key, value) {
@@ -67,7 +110,7 @@ export default function ProductsTab({ notify }) {
 
   async function save(event, product) {
     event.preventDefault();
-    if (!form || saving) return;
+    if (!form || saving || uploading) return;
     const name = form.name.trim();
     if (!name) {
       setSaveError("Name is required.");
@@ -248,8 +291,40 @@ export default function ProductsTab({ notify }) {
                       <input value={product.reserved} disabled readOnly />
                     </label>
                   </div>
+                  <div className="field">
+                    <span>Product image</span>
+                    <div className="image-upload-row">
+                      <label
+                        className={`btn btn-ghost btn-small upload-btn${
+                          uploading || saving ? " disabled" : ""
+                        }`}
+                      >
+                        <Icon name="gallery-add" size={16} />
+                        {uploading
+                          ? "Uploading…"
+                          : form.image_url
+                            ? "Replace image"
+                            : "Upload image"}
+                        <input
+                          type="file"
+                          className="upload-input"
+                          accept="image/jpeg,image/png,image/webp"
+                          disabled={uploading || saving}
+                          onChange={(event) => uploadImage(event, product)}
+                        />
+                      </label>
+                      <span className="muted small upload-hint">
+                        JPEG, PNG or WebP · max 5 MB
+                      </span>
+                    </div>
+                    {uploadError && (
+                      <p className="form-error" role="alert">
+                        {uploadError}
+                      </p>
+                    )}
+                  </div>
                   <label className="field">
-                    <span>Image URL</span>
+                    <span>Image URL (or paste a public link)</span>
                     <input
                       type="url"
                       inputMode="url"
@@ -274,7 +349,11 @@ export default function ProductsTab({ notify }) {
                     </p>
                   )}
                   <div className="action-row">
-                    <button type="submit" className="btn btn-primary" disabled={saving}>
+                    <button
+                      type="submit"
+                      className="btn btn-primary"
+                      disabled={saving || uploading}
+                    >
                       {saving ? (
                         "Saving…"
                       ) : (
@@ -287,7 +366,7 @@ export default function ProductsTab({ notify }) {
                     <button
                       type="button"
                       className="btn btn-ghost"
-                      disabled={saving}
+                      disabled={saving || uploading}
                       onClick={cancelEdit}
                     >
                       <Icon name="close-circle" size={16} />

@@ -10,10 +10,10 @@ import os
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 
-from app import payments
+from app import payments, storage
 from app.alerts import list_alerts, resolve_alert
 from app.sheets import get_sheet
 from app.telegram_auth import InitDataError, verify_init_data
@@ -485,6 +485,114 @@ def admin_update_product(
         rec.update(updates)
         product = _product_view(rec)
     return {"ok": True, "product": product}
+
+
+MAX_IMAGE_BYTES = storage.MAX_IMAGE_BYTES
+
+
+def _validate_image_type(data, content_type):
+    declared = str(content_type or "").split(";", 1)[0].strip().lower()
+    if declared and declared not in storage.IMAGE_CONTENT_TYPES:
+        raise HTTPException(status_code=400, detail="Image must be JPEG, PNG or WebP")
+    detected = storage.sniff_image_type(data)
+    if detected is None:
+        raise HTTPException(status_code=400, detail="Image must be JPEG, PNG or WebP")
+    if declared and declared != detected:
+        raise HTTPException(
+            status_code=400,
+            detail="Image contents do not match the declared Content-Type",
+        )
+    return detected, storage.IMAGE_CONTENT_TYPES[detected]
+
+
+@router.post("/products/{product_id}/image")
+async def admin_upload_product_image(
+    product_id: str,
+    request: Request,
+    _manager=Depends(get_current_manager),
+):
+    missing = storage.missing_config()
+    if missing:
+        raise HTTPException(
+            status_code=503,
+            detail="Image storage is not configured (missing: " + ", ".join(missing) + ")",
+        )
+
+    wanted = _fmt_id(product_id)
+    sheet = get_sheet()
+    ws = sheet.worksheet("Products")
+    with LOCK:
+        headers, rows = _read_table(ws)
+        if not any(_fmt_id(rec.get("product_id", "")) == wanted for _, rec in rows):
+            raise HTTPException(status_code=404, detail=f"Product '{product_id}' not found")
+        if "image_url" not in headers:
+            raise HTTPException(status_code=400, detail="Products sheet has no image_url column")
+
+    too_large = HTTPException(
+        status_code=413,
+        detail=f"Image is too large (max {storage.MAX_IMAGE_BYTES // (1024 * 1024)} MB)",
+    )
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > storage.MAX_IMAGE_BYTES:
+                raise too_large
+        except ValueError:
+            pass
+    chunks = []
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > storage.MAX_IMAGE_BYTES:
+            raise too_large
+        chunks.append(chunk)
+    data = b"".join(chunks)
+    if not data:
+        raise HTTPException(status_code=400, detail="Image file is empty")
+
+    content_type, ext = _validate_image_type(data, request.headers.get("content-type", ""))
+    key = storage.build_key(wanted, ext)
+    try:
+        image_url = await asyncio.to_thread(storage.put_object, key, data, content_type)
+    except storage.StorageNotConfigured as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except storage.StorageError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    try:
+        with LOCK:
+            headers, rows = _read_table(ws)
+            col = {header: index + 1 for index, header in enumerate(headers)}
+            target = None
+            for row_number, rec in rows:
+                if _fmt_id(rec.get("product_id", "")) == wanted:
+                    target = (row_number, rec)
+                    break
+            if target is None:
+                raise HTTPException(status_code=404, detail=f"Product '{product_id}' not found")
+            row_number, rec = target
+            old_url = str(rec.get("image_url", "")).strip()
+            ws.update_cell(row_number, col["image_url"], image_url)
+            updated = dict(rec)
+            updated["image_url"] = image_url
+            product = _product_view(updated)
+    except Exception:
+        try:
+            await asyncio.to_thread(storage.delete_object, key)
+        except Exception as cleanup_exc:
+            print("[admin] uploaded image cleanup error:", type(cleanup_exc).__name__)
+        raise
+
+    old_key = storage.key_from_public_url(old_url)
+    if old_key and old_key != key:
+        try:
+            await asyncio.to_thread(storage.delete_object, old_key)
+        except Exception as exc:
+            print("[admin] old image cleanup error:", type(exc).__name__, exc)
+
+    return {"ok": True, "product": product, "image_url": image_url}
 
 
 @router.get("/customers")

@@ -15,6 +15,7 @@ import app.admin_api as admin_api
 import app.alerts as alerts
 import app.main as main_module
 import app.payments as payments
+import app.storage as storage
 import app.telegram_bot as tb
 import app.tools as tools
 from app.alerts import ALERT_HEADERS
@@ -22,6 +23,13 @@ from app.telegram_auth import InitDataError, verify_init_data
 
 BOT_TOKEN = "test-bot-token"
 MANAGER_ID = 6054288106
+R2_ENV = {
+    "R2_ACCOUNT_ID": "d80a56be38af69eba7b9cd707099d947",
+    "R2_BUCKET": "sport-store",
+    "R2_ACCESS_KEY_ID": "test-access-key",
+    "R2_SECRET_ACCESS_KEY": "test-secret-key",
+    "R2_PUBLIC_BASE_URL": "https://pub-3c100f76f2704a3c958a4a262671b595.r2.dev",
+}
 
 PRODUCT_HEADERS = [
     "product_id", "name", "category", "price", "stock", "reserved",
@@ -435,6 +443,156 @@ def _run():
         assert res.status_code == 404, res.text
         assert product_row(sheet, "002")[4] == "2"
         print("ok: product PATCH updates fields, validates stock/image_url/empty payload")
+
+        # 8b. Product image upload to Cloudflare R2 (storage mocked; live needs R2_*).
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        png_headers = {**headers, "Content-Type": "image/png"}
+        with patch.dict(os.environ, {key: "" for key in storage.CONFIG_KEYS}):
+            res = client.post(
+                "/api/admin/products/001/image", headers=png_headers, content=png_bytes
+            )
+            assert res.status_code == 503, res.text
+            assert "R2_" in res.json()["detail"]
+        assert client.post(
+            "/api/admin/products/001/image",
+            headers={"Content-Type": "image/png"},
+            content=png_bytes,
+        ).status_code == 401
+        assert client.post(
+            "/api/admin/products/001/image",
+            headers={**stranger_headers, "Content-Type": "image/png"},
+            content=png_bytes,
+        ).status_code == 403
+
+        uploads = []
+        deletes = []
+
+        def fake_put(key, data, content_type):
+            uploads.append((key, data, content_type))
+            return storage.public_url(key)
+
+        def fake_delete(key):
+            deletes.append(key)
+            return True
+
+        with patch.dict(os.environ, R2_ENV), \
+                patch.object(storage, "put_object", fake_put), \
+                patch.object(storage, "delete_object", fake_delete):
+            res = client.post(
+                "/api/admin/products/999/image", headers=png_headers, content=png_bytes
+            )
+            assert res.status_code == 404, res.text
+            assert uploads == []
+
+            res = client.post(
+                "/api/admin/products/001/image",
+                headers={**headers, "Content-Type": "image/gif"},
+                content=b"GIF89a" + b"\x00" * 20,
+            )
+            assert res.status_code == 400, res.text
+            res = client.post(
+                "/api/admin/products/001/image",
+                headers={**headers, "Content-Type": "image/jpeg"},
+                content=png_bytes,
+            )
+            assert res.status_code == 400, res.text
+            res = client.post(
+                "/api/admin/products/001/image",
+                headers={**headers, "Content-Type": "image/png"},
+                content=b"not an image",
+            )
+            assert res.status_code == 400, res.text
+            res = client.post(
+                "/api/admin/products/001/image",
+                headers={**headers, "Content-Type": "image/png"},
+                content=b"",
+            )
+            assert res.status_code == 400, res.text
+            res = client.post(
+                "/api/admin/products/001/image",
+                headers={**headers, "Content-Type": "image/png"},
+                content=png_bytes + b"\x00" * storage.MAX_IMAGE_BYTES,
+            )
+            assert res.status_code == 413, res.text
+            assert uploads == [] and deletes == []
+
+            # Successful upload stores the object and updates Products.image_url.
+            res = client.post(
+                "/api/admin/products/001/image", headers=png_headers, content=png_bytes
+            )
+            assert res.status_code == 200, res.text
+            body = res.json()
+            key1, data1, type1 = uploads[-1]
+            assert key1.startswith("products/001/") and key1.endswith(".png"), key1
+            assert data1 == png_bytes and type1 == "image/png"
+            url1 = f"{R2_ENV['R2_PUBLIC_BASE_URL']}/{key1}"
+            assert body["image_url"] == url1
+            assert body["product"]["product_id"] == "001"
+            assert body["product"]["image_url"] == url1
+            assert body["product"]["name"] == "Nike Air Zoom size 42"
+            assert product_row(sheet, "001")[6] == url1
+            assert deletes == []
+            listed = {
+                p["product_id"]: p
+                for p in client.get("/api/admin/products", headers=headers).json()["products"]
+            }
+            assert listed["001"]["image_url"] == url1
+
+            # Replacing the image deletes the previous object from our bucket.
+            jpg_bytes = b"\xff\xd8\xff\xe0" + b"\x00" * 24
+            res = client.post(
+                "/api/admin/products/001/image",
+                headers={**headers, "Content-Type": "image/jpeg"},
+                content=jpg_bytes,
+            )
+            assert res.status_code == 200, res.text
+            key2, data2, type2 = uploads[-1]
+            assert key2.startswith("products/001/") and key2.endswith(".jpg")
+            assert key2 != key1 and data2 == jpg_bytes and type2 == "image/jpeg"
+            url2 = f"{R2_ENV['R2_PUBLIC_BASE_URL']}/{key2}"
+            assert res.json()["image_url"] == url2
+            assert product_row(sheet, "001")[6] == url2
+            assert deletes == [key1]
+
+            # An external manual image URL is replaced but never deleted from R2.
+            res = client.patch(
+                "/api/admin/products/010",
+                headers=headers,
+                json={"image_url": "https://example.com/external.png"},
+            )
+            assert res.status_code == 200, res.text
+            res = client.post(
+                "/api/admin/products/010/image", headers=png_headers, content=png_bytes
+            )
+            assert res.status_code == 200, res.text
+            key3 = uploads[-1][0]
+            assert key3.startswith("products/010/") and key3.endswith(".png")
+            assert product_row(sheet, "010")[6] == res.json()["image_url"]
+            assert deletes == [key1]
+
+            # Storage failures return 502/503 and leave the sheet untouched.
+            def failing_put(key, data, content_type):
+                raise storage.StorageError(
+                    "Image storage request failed (403 AccessDenied)."
+                )
+
+            with patch.object(storage, "put_object", failing_put):
+                res = client.post(
+                    "/api/admin/products/001/image", headers=png_headers, content=png_bytes
+                )
+                assert res.status_code == 502, res.text
+                assert "AccessDenied" in res.json()["detail"]
+
+            def unconfigured_put(key, data, content_type):
+                raise storage.StorageNotConfigured("Image storage is not configured")
+
+            with patch.object(storage, "put_object", unconfigured_put):
+                res = client.post(
+                    "/api/admin/products/001/image", headers=png_headers, content=png_bytes
+                )
+                assert res.status_code == 503, res.text
+            assert product_row(sheet, "001")[6] == url2
+        print("ok: product image upload validates input, stores in R2 and updates image_url")
 
         # 9. Customers with derived stats.
         res = client.get("/api/admin/customers", headers=headers)
