@@ -1,7 +1,9 @@
 import os
+import time
 import uuid
 
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 
 from app.order_flow import (
@@ -16,6 +18,19 @@ from app.tools import _now, _read_table, check_stock, search_product
 MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 MAX_TOOL_ROUNDS = 6
 HISTORY_LIMIT = 5
+GEMINI_MAX_ATTEMPTS = 3
+GEMINI_RETRY_BASE_DELAY = 1.0
+TRANSIENT_ERROR_CODES = {408, 429, 500, 502, 503, 504}
+TRANSIENT_ERROR_NAMES = {
+    "TimeoutException",
+    "ConnectTimeout",
+    "ReadTimeout",
+    "WriteTimeout",
+    "PoolTimeout",
+    "ConnectError",
+    "NetworkError",
+    "RemoteProtocolError",
+}
 
 client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
@@ -103,15 +118,44 @@ TRANSCRIBE_PROMPT = (
 )
 
 
+def _is_transient_gemini_error(exc):
+    """True for errors worth retrying (Gemini overload/rate limit/network timeout)."""
+    if isinstance(exc, genai_errors.APIError):
+        return getattr(exc, "code", None) in TRANSIENT_ERROR_CODES
+    if isinstance(exc, (TimeoutError, ConnectionError)):
+        return True
+    names = {cls.__name__ for cls in type(exc).__mro__}
+    return bool(names & TRANSIENT_ERROR_NAMES)
+
+
+def _generate_content(contents, config):
+    attempts = max(1, int(GEMINI_MAX_ATTEMPTS))
+    for attempt in range(1, attempts + 1):
+        try:
+            return client.models.generate_content(
+                model=MODEL, contents=contents, config=config
+            )
+        except Exception as exc:
+            if not _is_transient_gemini_error(exc) or attempt >= attempts:
+                raise
+            delay = GEMINI_RETRY_BASE_DELAY * (2 ** (attempt - 1))
+            print(
+                "[agent] transient Gemini error "
+                f"({type(exc).__name__} code={getattr(exc, 'code', '')}), "
+                f"retry {attempt + 1}/{attempts} in {delay:.1f}s"
+            )
+            if delay > 0:
+                time.sleep(delay)
+
+
 def transcribe_audio(audio_bytes, mime_type="audio/ogg"):
     part = types.Part.from_bytes(
         data=audio_bytes,
         mime_type=mime_type or "audio/ogg",
     )
-    response = client.models.generate_content(
-        model=MODEL,
-        contents=[part, TRANSCRIBE_PROMPT],
-        config=types.GenerateContentConfig(temperature=0),
+    response = _generate_content(
+        [part, TRANSCRIBE_PROMPT],
+        types.GenerateContentConfig(temperature=0),
     )
     return (response.text or "").strip()
 
@@ -249,50 +293,50 @@ def chat(
     token = CURRENT_CONTEXT.set(context)
     form_needed = False
     out_of_stock_events = []
+    handoff_requested = None
     try:
         final_text = ""
-        for _ in range(MAX_TOOL_ROUNDS):
-            response = client.models.generate_content(
-                model=MODEL, contents=contents, config=config
-            )
-            calls = response.function_calls or []
-            if not calls:
-                final_text = (response.text or "").strip()
-                break
+        try:
+            for _ in range(MAX_TOOL_ROUNDS):
+                response = _generate_content(contents, config)
+                calls = response.function_calls or []
+                if not calls:
+                    final_text = (response.text or "").strip()
+                    break
 
-            contents.append(response.candidates[0].content)
-            response_parts = []
-            for call in calls:
-                args = dict(call.args or {})
-                print(f"[tool] {call.name}({args})")
-                handler = TOOLS.get(call.name)
-                if handler is None:
-                    result = {"error": f"Unknown tool: {call.name}"}
-                else:
-                    try:
-                        result = handler(**args)
-                    except Exception as exc:
-                        result = {"error": f"{type(exc).__name__}: {exc}"}
-                alert = _out_of_stock_event(call.name, result)
-                if alert:
-                    out_of_stock_events.append(alert)
-                response_parts.append(
-                    types.Part.from_function_response(
-                        name=call.name, response={"result": result}
+                contents.append(response.candidates[0].content)
+                response_parts = []
+                for call in calls:
+                    args = dict(call.args or {})
+                    print(f"[tool] {call.name}({args})")
+                    handler = TOOLS.get(call.name)
+                    if handler is None:
+                        result = {"error": f"Unknown tool: {call.name}"}
+                    else:
+                        try:
+                            result = handler(**args)
+                        except Exception as exc:
+                            result = {"error": f"{type(exc).__name__}: {exc}"}
+                    alert = _out_of_stock_event(call.name, result)
+                    if alert:
+                        out_of_stock_events.append(alert)
+                    response_parts.append(
+                        types.Part.from_function_response(
+                            name=call.name, response={"result": result}
+                        )
                     )
-                )
-            contents.append(types.Content(role="user", parts=response_parts))
-        else:
-            final_text = FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN
+                contents.append(types.Content(role="user", parts=response_parts))
+            else:
+                final_text = FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN
 
-        if not final_text:
+            if not final_text:
+                final_text = FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN
+        except Exception as exc:
+            # Never leave the customer without a reply when Gemini is down.
+            print("[agent] error:", type(exc).__name__, exc)
             final_text = FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN
         form_needed = bool(context.get("needs_customer_form"))
         handoff_requested = context.get("handoff_requested")
-    except Exception:
-        handoff_requested = None
-        out_of_stock_events = []
-        raise
     finally:
         CURRENT_CONTEXT.reset(token)
 

@@ -3,7 +3,14 @@ import os
 
 import httpx
 
-from app.agent import chat as agent_chat, detect_language, transcribe_audio, _is_image_url
+from app.agent import (
+    FALLBACK_TEXT,
+    FALLBACK_TEXT_EN,
+    chat as agent_chat,
+    detect_language,
+    transcribe_audio,
+    _is_image_url,
+)
 from app.order_flow import clear_draft
 from app.sheets import get_sheet
 from app.tools import KHMER_DIGITS, _fmt_id, _num, _read_table, update_order_status
@@ -740,6 +747,13 @@ async def _process_user_text(chat_id, text, language_override=None):
         await send_mentioned_product_photos(chat_id, text)
     except Exception as exc:
         print("[telegram] error:", type(exc).__name__, exc)
+        try:
+            await send_message(
+                chat_id,
+                FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN,
+            )
+        except Exception as send_exc:
+            print("[telegram] fallback send error:", type(send_exc).__name__, send_exc)
 
     for order in created_orders:
         try:
