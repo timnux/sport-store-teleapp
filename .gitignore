@@ -6,3 +6,4 @@ __pycache__/
 .env
 service_account.json
 .vscode/
+admin/node_modules/

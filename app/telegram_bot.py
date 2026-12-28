@@ -345,42 +345,19 @@ async def notify_manager_new_order(order):
     )
 
 
-async def mark_payment_paid(order_id, customer_chat_id, language):
-    """Mark an order as paid and notify the customer."""
-    manager_chat_id = _manager_chat_id()
-    if not manager_chat_id:
-        print("[telegram] MANAGER_CHAT_ID is not set; cannot mark payment paid")
-        return None
-    if str(manager_chat_id).strip() != str(customer_chat_id).strip():
-        # Only the manager can use this; guard against non-manager usage
-        pass
-    ows = get_sheet().worksheet("Orders")
-    # Read all rows to find the order
-    all_rows = ows.get_values("A1:J1000")  # assume up to 10 columns
-    headers = all_rows[0] if all_rows else []
-    # Ensure column J (index 9) exists; if not, add it
-    if "payment_status" not in headers and len(headers) < 10:
-        # Add header in row 1 column J
-        ows.update([["payment_status"]], "J1", value_input_option="USER_ENTERED")
-        headers = ows.get_values("A1:J1")[0]
-    # Find the order row
-    row_index = None
-    for i, row in enumerate(all_rows[1:], start=2):
-        if len(row) >= 1 and str(row[0]).strip() == str(order_id).strip():
-            row_index = i
-            break
-    if row_index is None:
-        print("[telegram] order", order_id, "not found")
-        return None
-    # Update column J (index 9 0-based) to "paid"
-    ows.update([["paid"]], f"J{row_index}", value_input_option="USER_ENTERED")
-    # Send customer confirmation
-    lang = language or "English"
-    if lang == "Khmer":
-        text = f"✅ ការប្រៀបធ័របើក្បៀស៖ ការប្រៀងប្រាក់រួចរាល់កាន់កាន់កាន់ក្នុងកន្ឡាយរបស់អ្នកត្រូវបានប្រៀងប្រាក់! "
-    else:
-        text = f"✅ Your order #{order_id} has been marked as paid. Thank you for shopping with us!"
-    return await send_message(customer_chat_id, text)
+async def mark_payment_paid(order_id):
+    """Mark an order as paid and notify the customer.
+
+    Delegates to app.payments (shared with the Admin Dashboard). Returns the
+    payments.mark_order_paid dict, with customer_notified added when the order
+    was updated.
+    """
+    from app import payments
+
+    result = await asyncio.to_thread(payments.mark_order_paid, order_id)
+    if result.get("success"):
+        result["customer_notified"] = await payments.notify_order_paid(result)
+    return result
 
 
 async def _remove_manager_buttons(chat_id, message_id, text, suffix=""):
@@ -533,11 +510,29 @@ def build_out_of_stock_alert_text(event, chat_id, user_text, channel="telegram")
     ])
 
 
+def _log_manager_alert(alert_type, channel, chat_id, reason, message):
+    """Persist an alert for the Admin Dashboard (best effort; never raises)."""
+    try:
+        from app.alerts import log_alert
+
+        return log_alert(alert_type, channel, chat_id, reason, message)
+    except Exception as exc:
+        print("[telegram] alert log error:", type(exc).__name__, exc)
+        return None
+
+
 async def notify_manager_out_of_stock(event, chat_id, user_text, channel="telegram"):
     manager_chat_id = _manager_chat_id()
     if not manager_chat_id:
         print("[telegram] MANAGER_CHAT_ID is not set; skipping out-of-stock alert")
         return None
+    event = event or {}
+    name = event.get("name") or f"Product {event.get('product_id', '')}"
+    reason = (
+        f"{name} ({event.get('product_id', '')}) x {event.get('requested') or 1}"
+        f" · available {event.get('available', 0)}"
+    )
+    _log_manager_alert("out_of_stock", channel, chat_id, reason, user_text)
     return await send_message(
         manager_chat_id,
         build_out_of_stock_alert_text(event, chat_id, user_text, channel),
@@ -549,6 +544,7 @@ async def notify_manager_handoff(reason, chat_id, user_text, channel="telegram")
     if not manager_chat_id:
         print("[telegram] MANAGER_CHAT_ID is not set; skipping handoff alert")
         return None
+    _log_manager_alert("handoff", channel, chat_id, reason or "customer request", user_text)
     text = "\n".join([
         "🙋 Customer needs a human / has a complaint",
         f"Customer ({channel}:{chat_id})",
@@ -681,11 +677,20 @@ async def _process_user_text(chat_id, text, language_override=None):
             await send_message(chat_id, "Usage: /mark_paid <order_id>")
             return
         order_id = parts[1].strip()
-        result = await mark_payment_paid(order_id, None, None)
-        if result and result.status_code == 200:
-            await send_message(chat_id, f"✅ Order {order_id} marked as paid. Customer notified.")
+        try:
+            result = await mark_payment_paid(order_id)
+        except Exception as exc:
+            print("[telegram] mark_paid error:", type(exc).__name__, exc)
+            await send_message(chat_id, f"❌ Failed to mark order {order_id} as paid: {type(exc).__name__}")
+            return
+        actual_id = result.get("order_id") or order_id
+        if result.get("success"):
+            note = "Customer notified." if result.get("customer_notified") is True else "Customer not notified."
+            await send_message(chat_id, f"✅ Order {actual_id} marked as paid. {note}")
+        elif result.get("already"):
+            await send_message(chat_id, f"ℹ️ Order {actual_id} is already marked as paid.")
         else:
-            await send_message(chat_id, f"❌ Failed to mark order {order_id} as paid: {result}")
+            await send_message(chat_id, f"❌ Failed to mark order {order_id} as paid: {result.get('error', 'unknown error')}")
         return
 
     language = (
@@ -883,44 +888,6 @@ async def handle_update(update):
             await handle_location_message(chat_id, message, location, venue)
         except Exception as exc:
             print("[telegram] location error:", type(exc).__name__, exc)
-        return
-
-    if text.startswith("/mark_paid"):
-        # Only manager can use this command
-        manager_chat_id = _manager_chat_id()
-        if not manager_chat_id or str(chat_id).strip() != str(manager_chat_id).strip():
-            await answer_callback_query(None, "Not authorized.", show_alert=True) if False else None
-            # For non-callback updates, just reply
-            await send_message(chat_id, "❌ Not authorized. This command is for the manager only.")
-            return
-        # Extract order_id from command: /mark_paid 001
-        parts = text.split()
-        if len(parts) < 2:
-            await send_message(chat_id, "Usage: /mark_paid <order_id>")
-            return
-        order_id = parts[1].strip()
-        # Get customer_chat_id and language from the order
-        ows = get_sheet().worksheet("Orders")
-        all_rows = ows.get_values("A1:J1000")
-        headers = all_rows[0] if all_rows else []
-        customer_chat_id = ""
-        language = "English"
-        for row in all_rows[1:]:
-            if len(row) >= 1 and str(row[0]).strip() == order_id:
-                # column indices: A=1, B=2, C=3, D=4, E=5, F=6, G=7, H=8, I=9, J=10
-                if len(row) >= 9:
-                    customer_chat_id = str(row[8]).strip()  # I is customer_chat_id (9th column, 0-based index 8)
-                if len(row) >= 10:
-                    language = str(row[9]).strip()  # J is language (10th column, 0-based index 9)
-                break
-        if not customer_chat_id:
-            await send_message(chat_id, f"Order {order_id} not found.")
-            return
-        result = await mark_payment_paid(order_id, customer_chat_id, language)
-        if result and result.status_code == 200:
-            await send_message(chat_id, f"✅ Order {order_id} marked as paid. Customer notified.")
-        else:
-            await send_message(chat_id, f"❌ Failed to mark order {order_id} as paid.")
         return
 
     if not text:

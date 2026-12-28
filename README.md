@@ -15,13 +15,24 @@ ai-sales-assistant/
 │   ├── telegram_bot.py     # Telegram webhook + manager confirm/reject buttons
 │   ├── messenger.py        # Messenger webhook (Send API)
 │   ├── web_orders.py       # web checkout validation → create_order
-│   └── main.py             # FastAPI app (webhooks, health, catalog + orders API)
+│   ├── payments.py         # mark order paid + customer notification
+│   ├── alerts.py           # persistent Alerts tab (handoff / out-of-stock)
+│   ├── telegram_auth.py    # Telegram Mini App initData HMAC verification
+│   ├── admin_api.py        # /api/admin/* manager-only dashboard API
+│   └── main.py             # FastAPI app (webhooks, health, shop + admin API)
 ├── web/                    # Phase 2: web catalog (HTML, CSS, JavaScript)
 │   ├── index.html
 │   ├── styles.css
 │   └── app.js
+├── admin/                  # Admin Dashboard Mini App (React + Vite)
+│   ├── src/                # React source (App, api, tabs, styles)
+│   ├── dist/               # built assets served at /admin/ (committed)
+│   └── vite.config.js
 ├── scripts/
-│   └── set_telegram_webhook.py
+│   ├── set_telegram_webhook.py
+│   ├── set_admin_menu_button.py
+│   ├── switch_server.py    # local Docker ↔ cloud Railway switcher
+│   └── local_bot.py        # long-polling runner for local Docker mode
 ├── tests/                  # test scripts
 ├── requirements.txt
 ├── .env.example            # template (committed)
@@ -239,6 +250,63 @@ Start the server as usual and open `http://localhost:8000/shop/`:
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
+## Admin Dashboard Mini App (`/admin/`)
+
+A manager-only Telegram Mini App (React + Vite) for running the shop from
+Telegram. The built assets live in `admin/dist/` and are served by FastAPI at
+`/admin/`; the API is under `/api/admin/*`.
+
+**Access control**
+
+- Every `/api/admin/*` request must send the header `X-Telegram-Init-Data`
+  with `Telegram.WebApp.initData` (sent automatically by the Mini App).
+- The backend verifies the HMAC signature
+  (`secret_key = HMAC_SHA256("WebAppData", bot_token)`, sorted `key=value`
+  data-check string) and rejects data older than 24 hours.
+- The Telegram `user.id` inside initData must equal `MANAGER_CHAT_ID`;
+  everyone else gets `403 Manager access only`. There is no dev bypass.
+
+**Tabs**
+
+- **Overview** — pending/today orders, confirmed revenue, paid revenue, unpaid
+  confirmed orders, low stock, open alerts, customers, products; recent
+  orders, low-stock list and open alerts.
+- **Orders** — filter by status/paid state, search by order/customer, view
+  items and delivery details, then **Confirm**, **Reject** (releases reserved
+  stock) or **Mark paid**. Actions reuse `update_order_status` / `release_stock`
+  / `payments.mark_order_paid`, are idempotent, and notify the customer in
+  their stored language on Telegram (or Messenger when the order came from
+  Messenger).
+- **Products** — view stock/reserved/available and edit name, category, price,
+  stock, image URL (http/https only) and description. Stock cannot be set
+  below the reserved amount. Low stock = `available <= 3`.
+- **Customers** — searchable list with order count, confirmed orders, total
+  spent and last order date.
+- **Alerts** — human handoff and out-of-stock requests are now persisted in
+  an auto-created `Alerts` tab (`alert_id, created_at, type, channel, chat_id,
+  reason, message, status`) and shown here; open alerts can be marked resolved.
+
+**Manager menu button**
+
+Only the manager chat gets an "Admin" menu button; all other chats keep the
+"Shop" button:
+
+```bash
+python -m scripts.set_admin_menu_button
+# or: python -m scripts.set_admin_menu_button https://your-app.up.railway.app
+```
+
+**Rebuild the frontend after editing `admin/src/`**
+
+```bash
+cd admin
+npm install
+npm run build      # writes admin/dist/ (commit the updated dist)
+```
+
+The React app requires no environment variables; it calls
+`/api/admin/*` on the same origin.
+
 ## Run locally with Docker (one command, no tunnel)
 
 If you want to stop using Railway (e.g. billing) and run the bot on your own
@@ -330,5 +398,6 @@ regularly (File → Make a copy on a schedule).
 
 - [x] Step 1: Web catalog (HTML/CSS/JS from `/api/products`, served at `/shop/`)
 - [x] Step 2: Cart + checkout via `create_order` (web orders use the same stock/manager flow)
-- [ ] Step 3: Open as Telegram Mini App + verify `initData`
+- [x] Admin Dashboard Mini App at `/admin/` (manager-only, initData verified; orders, products, customers, stats, alerts)
+- [ ] Step 3: Customer Shop Mini App — verify `initData` + order history in `/shop/`
 - [ ] Step 4: Move Google Sheets to Supabase (if customers grow)

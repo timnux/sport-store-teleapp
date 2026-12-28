@@ -34,13 +34,19 @@ async def test_out_of_stock_alert_sent_to_manager():
             })
         return "Sorry, the Sandal is out of stock right now."
 
+    logged = []
+
+    def fake_log(alert_type, channel, chat_id, reason, message):
+        logged.append((alert_type, channel, chat_id, reason, message))
+
     async def fake_send(chat_id, text, reply_markup=None):
         sent.append((chat_id, text, reply_markup))
         return FakeResponse()
 
     tb._last_language.clear()
     with patch.object(tb, "agent_chat", fake_agent_chat), \
-            patch.object(tb, "send_message", fake_send):
+            patch.object(tb, "send_message", fake_send), \
+            patch("app.alerts.log_alert", fake_log):
         await tb.handle_update({
             "update_id": 940001,
             "message": {"chat": {"id": 555}, "from": {"id": 555}, "text": "Do you have sandals?"},
@@ -55,7 +61,12 @@ async def test_out_of_stock_alert_sent_to_manager():
     assert "Available: 0" in alert
     assert "Do you have sandals?" in alert
     assert "Should we restock this item" in alert
-    print("ok: out-of-stock request notifies manager")
+    assert len(logged) == 1, logged
+    assert logged[0][0] == "out_of_stock" and logged[0][1] == "telegram"
+    assert str(logged[0][2]) == "555"
+    assert "Sandal (010) x 1" in logged[0][3]
+    assert logged[0][4] == "Do you have sandals?"
+    print("ok: out-of-stock request notifies manager and logs alert")
 
 
 async def test_handoff_keyword_khmer_skips_ai_and_notifies_manager():
@@ -73,10 +84,16 @@ async def test_handoff_keyword_khmer_skips_ai_and_notifies_manager():
         sent.append((chat_id, text, reply_markup))
         return FakeResponse()
 
+    logged = []
+
+    def fake_log(alert_type, channel, chat_id, reason, message):
+        logged.append((alert_type, channel, chat_id, reason, message))
+
     tb._last_language.clear()
     with patch.object(tb, "agent_chat", fake_agent_chat), \
             patch.object(tb, "clear_draft", fake_clear_draft), \
-            patch.object(tb, "send_message", fake_send):
+            patch.object(tb, "send_message", fake_send), \
+            patch("app.alerts.log_alert", fake_log):
         await tb.handle_update({
             "update_id": 940101,
             "message": {
@@ -97,6 +114,8 @@ async def test_handoff_keyword_khmer_skips_ai_and_notifies_manager():
     assert "555" in alert
     assert "ខ្ញុំចង់និយាយជាមួយម្ចាស់ហាង" in alert
     assert "keyword: ម្ចាស់ហាង" in alert
+    assert len(logged) == 1 and logged[0][0] == "handoff", logged
+    assert logged[0][4] == "ខ្ញុំចង់និយាយជាមួយម្ចាស់ហាង"
     print("ok: Khmer human-handoff keyword stops AI and notifies manager")
 
 
@@ -115,9 +134,15 @@ async def test_handoff_ai_tool_alert_sent_to_manager():
         sent.append((chat_id, text, reply_markup))
         return FakeResponse()
 
+    logged = []
+
+    def fake_log(alert_type, channel, chat_id, reason, message):
+        logged.append((alert_type, channel, chat_id, reason, message))
+
     tb._last_language.clear()
     with patch.object(tb, "agent_chat", fake_agent_chat), \
-            patch.object(tb, "send_message", fake_send):
+            patch.object(tb, "send_message", fake_send), \
+            patch("app.alerts.log_alert", fake_log):
         await tb.handle_update({
             "update_id": 940201,
             "message": {"chat": {"id": 555}, "from": {"id": 555}, "text": "My item arrived damaged, I want help"},
@@ -128,7 +153,8 @@ async def test_handoff_ai_tool_alert_sent_to_manager():
     assert str(sent[1][0]) == "999"
     assert "broken item complaint" in sent[1][1]
     assert "needs a human" in sent[1][1]
-    print("ok: AI handoff tool alert reaches manager")
+    assert len(logged) == 1 and logged[0][0] == "handoff", logged
+    print("ok: AI handoff tool alert reaches manager and logs alert")
 
 
 def test_request_human_handoff_tool_sets_context():
