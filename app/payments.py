@@ -1,4 +1,4 @@
-"""Order payment helpers shared by the Telegram bot and the admin dashboard."""
+"""Order payment helpers (mark paid + customer notification)."""
 from app.sheets import get_sheet
 from app.tools import LOCK, _fmt_id, _read_table, _recipient
 

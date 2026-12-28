@@ -563,14 +563,6 @@ def _run():
         assert res.json()["count"] == 2
         print("ok: /shop/ static files and public web order endpoints still work")
 
-        # 8. Admin API is unaffected: non-manager customer gets 403 there.
-        res = client.get("/api/admin/me", headers=customer_headers)
-        assert res.status_code == 403, res.text
-        assert res.json()["detail"] == "Manager access only"
-        res = client.get("/api/admin/me", headers=manager_headers)
-        assert res.status_code == 200, res.text
-        print("ok: admin API remains manager-only while shop accepts any Telegram user")
-
 
 if __name__ == "__main__":
     main()

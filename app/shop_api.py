@@ -1,7 +1,7 @@
 """Customer-facing Shop Mini App API (served at /api/shop).
 
 Every endpoint requires a valid Telegram Mini App ``X-Telegram-Init-Data``
-header. Unlike the Admin API, any Telegram user is allowed here. The verified
+header. Any Telegram user is allowed here. The verified
 Telegram user id scopes everything: order history only includes orders whose
 ``customer_chat_id`` equals that id, and new orders always take their
 ``customer_chat_id`` from the verified initData (never from the request body).

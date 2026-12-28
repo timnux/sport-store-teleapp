@@ -5,7 +5,6 @@ from pathlib import Path
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 
-from app.admin_api import router as admin_router
 from app.messenger import dispatch_events, verify_webhook as messenger_verify_webhook
 from app.shop_api import router as shop_router
 from app.telegram_bot import handle_update, notify_manager_new_order
@@ -18,7 +17,6 @@ from app.web_orders import (
 )
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
-ADMIN_DIR = Path(__file__).resolve().parent.parent / "admin" / "dist"
 
 app = FastAPI(title="AI Sales Assistant")
 
@@ -97,11 +95,5 @@ async def messenger_webhook(request: Request, background_tasks: BackgroundTasks)
     return {"ok": True}
 
 
-app.include_router(admin_router)
 app.include_router(shop_router)
 app.mount("/shop", StaticFiles(directory=WEB_DIR, html=True), name="shop")
-app.mount(
-    "/admin",
-    StaticFiles(directory=ADMIN_DIR, html=True, check_dir=False),
-    name="admin",
-)

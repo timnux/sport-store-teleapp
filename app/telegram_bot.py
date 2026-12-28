@@ -355,7 +355,7 @@ async def notify_manager_new_order(order):
 async def mark_payment_paid(order_id):
     """Mark an order as paid and notify the customer.
 
-    Delegates to app.payments (shared with the Admin Dashboard). Returns the
+    Delegates to app.payments. Returns the
     payments.mark_order_paid dict, with customer_notified added when the order
     was updated.
     """
@@ -518,7 +518,7 @@ def build_out_of_stock_alert_text(event, chat_id, user_text, channel="telegram")
 
 
 def _log_manager_alert(alert_type, channel, chat_id, reason, message):
-    """Persist an alert for the Admin Dashboard (best effort; never raises)."""
+    """Persist a manager alert in the Alerts tab (best effort; never raises)."""
     try:
         from app.alerts import log_alert
 

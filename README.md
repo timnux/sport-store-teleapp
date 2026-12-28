@@ -18,19 +18,15 @@ ai-sales-assistant/
 │   ├── payments.py         # mark order paid + customer notification
 │   ├── alerts.py           # persistent Alerts tab (handoff / out-of-stock)
 │   ├── telegram_auth.py    # Telegram Mini App initData HMAC verification
-│   ├── admin_api.py        # /api/admin/* manager-only dashboard API
-│   └── main.py             # FastAPI app (webhooks, health, shop + admin API)
-├── web/                    # Phase 2: web catalog (HTML, CSS, JavaScript)
+│   ├── shop_api.py         # /api/shop/* customer Mini App API
+│   └── main.py             # FastAPI app (webhooks, health, shop API)
+├── web/                    # Phase 2: web catalog + Shop Mini App
 │   ├── index.html
 │   ├── styles.css
-│   └── app.js
-├── admin/                  # Admin Dashboard Mini App (React + Vite)
-│   ├── src/                # React source (App, api, tabs, styles)
-│   ├── dist/               # built assets served at /admin/ (committed)
-│   └── vite.config.js
+│   ├── app.js
+│   └── icons.js
 ├── scripts/
 │   ├── set_telegram_webhook.py
-│   ├── set_admin_menu_button.py
 │   ├── switch_server.py    # local Docker ↔ cloud Railway switcher
 │   └── local_bot.py        # long-polling runner for local Docker mode
 ├── tests/                  # test scripts
@@ -177,8 +173,8 @@ Mini App (Phase 2); this uses Telegram's native buttons for Phase 1.
 ## Product images + `/products` command
 
 The `Products` tab has an `image_url` column holding public HTTPS URLs.
-Managers can upload product photos directly from the Admin Dashboard (stored
-in Cloudflare R2, see below) or paste any public HTTPS URL manually.
+Managers can paste any public HTTPS URL manually (for example an image
+uploaded to Cloudflare R2 and shared via its public URL or custom domain).
 
 - `/products` lists all products (id, name, price, stock, category) and, for
   every product that has an `image_url`, sends its photo via Telegram
@@ -186,38 +182,6 @@ in Cloudflare R2, see below) or paste any public HTTPS URL manually.
 - In the normal chat flow, if the customer's message mentions a product
   (full name or a word from it), the bot also sends that product's photo
   right after the assistant's reply.
-
-### Product image uploads (Cloudflare R2)
-
-The Admin Dashboard **Products** tab has an **Upload image** button in the
-edit form (JPEG, PNG or WebP, max 5 MB). The backend uploads the file to R2
-through the S3-compatible API (`PutObject`, SigV4-signed with the Python
-standard library, no boto3 dependency) and writes the resulting public URL
-into `Products.image_url`. Replacing an image deletes the previous object
-when it belongs to the configured public bucket; external manual URLs are
-never deleted.
-
-1. In the Cloudflare dashboard, create an R2 bucket (for example
-   `sport-store`) and enable public access (an `r2.dev` subdomain or a
-   custom domain).
-2. Create an R2 API token with **Object Read & Write** access scoped to that
-   bucket and copy its **Access Key ID** / **Secret Access Key**.
-3. Set these environment variables in `.env` and in Railway **Variables**:
-
-   | Variable | Value |
-   | --- | --- |
-   | `R2_ACCOUNT_ID` | Cloudflare account id (`https://<account_id>.r2.cloudflarestorage.com`) |
-   | `R2_BUCKET` | bucket name, e.g. `sport-store` |
-   | `R2_ACCESS_KEY_ID` | R2 API token access key id |
-   | `R2_SECRET_ACCESS_KEY` | R2 API token secret access key |
-   | `R2_PUBLIC_BASE_URL` | public bucket base URL, e.g. `https://pub-xxxx.r2.dev` |
-
-The endpoint is `POST /api/admin/products/{product_id}/image` with the raw
-image bytes as the request body and `Content-Type: image/jpeg|image/png|image/webp`
-(manager `X-Telegram-Init-Data` required). It validates the declared type and
-magic bytes, caps uploads at 5 MB (`413`), returns `503` when R2 is not
-configured, and returns `{ok, product, image_url}`. Objects are keyed as
-`products/{product_id}/{uuid}.{jpg|png|webp}` with immutable cache headers.
 
 ## Messenger (Step 8)
 
@@ -295,7 +259,7 @@ Mini App chrome.
 - Every `/api/shop/*` request must send `X-Telegram-Init-Data` with
   `Telegram.WebApp.initData`. The backend verifies the HMAC signature and
   rejects data older than 24 hours (`401`).
-- Any Telegram user is accepted (unlike `/api/admin/*`, which is manager-only).
+- Any Telegram user is accepted.
 - Order history is scoped strictly to `Orders.customer_chat_id == user.id`
   from the verified initData. Orders are never matched by phone/name or by any
   id sent in the request body.
@@ -336,78 +300,9 @@ Mini App chrome.
   changes.
 - Telegram integration: `ready()` / `expand()`, light/dark theme via
   `themeChanged`, and `BackButton` closes the cart or returns from My orders.
-- Icons use the same vendored linear Iconsax SVGs as the Admin Dashboard, in
-  `web/icons.js` (`ShopIcons.svg` / `ShopIcons.hydrate`) with `currentColor`
-  and no emoji; there is no build step for the shop.
-
-## Admin Dashboard Mini App (`/admin/`)
-
-A manager-only Telegram Mini App (React + Vite) for running the shop from
-Telegram. The built assets live in `admin/dist/` and are served by FastAPI at
-`/admin/`; the API is under `/api/admin/*`.
-
-**Access control**
-
-- Every `/api/admin/*` request must send the header `X-Telegram-Init-Data`
-  with `Telegram.WebApp.initData` (sent automatically by the Mini App).
-- The backend verifies the HMAC signature
-  (`secret_key = HMAC_SHA256("WebAppData", bot_token)`, sorted `key=value`
-  data-check string) and rejects data older than 24 hours.
-- The Telegram `user.id` inside initData must equal `MANAGER_CHAT_ID`;
-  everyone else gets `403 Manager access only`. There is no dev bypass.
-
-**Tabs**
-
-- **Overview** — pending/today orders, confirmed revenue, paid revenue, unpaid
-  confirmed orders, low stock, open alerts, customers, products; recent
-  orders, low-stock list and open alerts.
-- **Orders** — filter by status/paid state, search by order/customer, view
-  items and delivery details, then **Confirm**, **Reject** (releases reserved
-  stock) or **Mark paid**. Actions reuse `update_order_status` / `release_stock`
-  / `payments.mark_order_paid`, are idempotent, and notify the customer in
-  their stored language on Telegram (or Messenger when the order came from
-  Messenger).
-- **Products** — view stock/reserved/available and edit name, category, price,
-  stock, image URL (http/https only) and description. **Upload image** sends
-  a JPEG/PNG/WebP (max 5 MB) to Cloudflare R2 and fills `image_url` with its
-  public URL; the URL field still accepts a manual public link. Stock cannot
-  be set below the reserved amount. Low stock = `available <= 3`.
-- **Customers** — searchable list with order count, confirmed orders, total
-  spent and last order date.
-- **Alerts** — human handoff and out-of-stock requests are now persisted in
-  an auto-created `Alerts` tab (`alert_id, created_at, type, channel, chat_id,
-  reason, message, status`) and shown here; open alerts can be marked resolved.
-
-**Manager menu button**
-
-Only the manager chat gets an "Admin" menu button; all other chats keep the
-"Shop" button:
-
-```bash
-python -m scripts.set_admin_menu_button
-# or: python -m scripts.set_admin_menu_button https://your-app.up.railway.app
-```
-
-**Rebuild the frontend after editing `admin/src/`**
-
-```bash
-cd admin
-npm install
-npm run build      # writes admin/dist/ (commit the updated dist)
-```
-
-The React app requires no environment variables; it calls
-`/api/admin/*` on the same origin.
-
-**Icons**
-
-UI icons come from [Iconsax](https://iconsax.dev/) (free license, commercial
-use allowed). Only the icons actually used (linear style) are vendored as
-inline SVG paths in `admin/src/icons.jsx` and rendered by the local `Icon`
-component with `currentColor`, so there is no icon CDN, font or runtime
-package dependency. To add an icon, download
-`https://iconsax.dev/icons/Category/<Category>/vuesax/linear/<name>.svg` and
-add its inner paths to `PATHS` in `admin/src/icons.jsx`.
+- Icons use vendored linear Iconsax SVGs in `web/icons.js`
+  (`ShopIcons.svg` / `ShopIcons.hydrate`) with `currentColor` and no emoji;
+  there is no build step for the shop.
 
 ## Run locally with Docker (one command, no tunnel)
 
@@ -500,7 +395,5 @@ regularly (File → Make a copy on a schedule).
 
 - [x] Step 1: Web catalog (HTML/CSS/JS from `/api/products`, served at `/shop/`)
 - [x] Step 2: Cart + checkout via `create_order` (web orders use the same stock/manager flow)
-- [x] Admin Dashboard Mini App at `/admin/` (manager-only, initData verified; orders, products, customers, stats, alerts)
 - [x] Step 3: Customer Shop Mini App — verify `initData` + order history in `/shop/`
-- [x] Admin Dashboard product image upload to Cloudflare R2 (unit-tested with mocked storage; live upload needs `R2_*` credentials)
 - [ ] Step 4: Move Google Sheets to Supabase (if customers grow)
