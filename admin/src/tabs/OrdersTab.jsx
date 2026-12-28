@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { api } from "../api";
+import { Icon } from "../icons";
 import {
   Empty,
-  ErrorBox,
   Loading,
   PaymentBadge,
   RefreshButton,
+  SearchInput,
   StatusBadge,
   formatDate,
   money,
@@ -96,13 +97,11 @@ export default function OrdersTab({ notify }) {
         ))}
       </div>
 
-      <input
-        className="input search-input"
-        type="search"
-        placeholder="Search order #, customer name or phone…"
-        aria-label="Search orders"
+      <SearchInput
         value={query}
         onChange={(event) => setQuery(event.target.value)}
+        placeholder="Search order #, customer name or phone…"
+        label="Search orders"
       />
 
       {error && (
@@ -115,7 +114,7 @@ export default function OrdersTab({ notify }) {
         <Loading label="Loading orders…" />
       ) : !loading && orders.length === 0 && !error ? (
         <Empty
-          icon="🧾"
+          icon="receipt-item"
           title={query.trim() || filter !== "all" ? "No matching orders" : "No orders yet"}
           hint={
             query.trim() || filter !== "all"
@@ -152,11 +151,15 @@ export default function OrdersTab({ notify }) {
                 </div>
                 {order.customer.phone && (
                   <a className="customer-link" href={`tel:${order.customer.phone}`}>
-                    📞 {order.customer.phone}
+                    <Icon name="call" size={15} />
+                    <span>{order.customer.phone}</span>
                   </a>
                 )}
                 {order.customer.address && (
-                  <div className="customer-address">📍 {order.customer.address}</div>
+                  <div className="customer-address">
+                    <Icon name="location" size={15} />
+                    <span>{order.customer.address}</span>
+                  </div>
                 )}
               </div>
 
@@ -192,7 +195,14 @@ export default function OrdersTab({ notify }) {
                         disabled={Boolean(active)}
                         onClick={() => runAction(order, "confirm")}
                       >
-                        {active === "confirm" ? "Confirming…" : "✅ Confirm"}
+                        {active === "confirm" ? (
+                          "Confirming…"
+                        ) : (
+                          <>
+                            <Icon name="tick-circle" size={16} />
+                            Confirm
+                          </>
+                        )}
                       </button>
                       <button
                         type="button"
@@ -200,7 +210,14 @@ export default function OrdersTab({ notify }) {
                         disabled={Boolean(active)}
                         onClick={() => runAction(order, "reject")}
                       >
-                        {active === "reject" ? "Rejecting…" : "❌ Reject"}
+                        {active === "reject" ? (
+                          "Rejecting…"
+                        ) : (
+                          <>
+                            <Icon name="close-circle" size={16} />
+                            Reject
+                          </>
+                        )}
                       </button>
                     </>
                   )}
@@ -211,7 +228,14 @@ export default function OrdersTab({ notify }) {
                       disabled={Boolean(active)}
                       onClick={() => runAction(order, "mark_paid")}
                     >
-                      {active === "mark_paid" ? "Saving…" : "💵 Mark paid"}
+                      {active === "mark_paid" ? (
+                        "Saving…"
+                      ) : (
+                        <>
+                          <Icon name="money-tick" size={16} />
+                          Mark paid
+                        </>
+                      )}
                     </button>
                   )}
                 </div>

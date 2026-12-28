@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { api } from "../api";
+import { Icon } from "../icons";
 import {
   Badge,
   Empty,
-  ErrorBox,
   Loading,
   RefreshButton,
   money,
@@ -137,7 +137,7 @@ export default function ProductsTab({ notify }) {
         <Loading label="Loading products…" />
       ) : !loading && products.length === 0 && !error ? (
         <Empty
-          icon="📦"
+          icon="box"
           title="No products found"
           hint="Add products to the Products sheet to see them here."
         />
@@ -149,7 +149,7 @@ export default function ProductsTab({ notify }) {
               <div className="product-top">
                 <div className="product-thumb">
                   <span className="thumb-fallback" aria-hidden="true">
-                    📦
+                    <Icon name="box" size={26} />
                   </span>
                   {product.image_url ? (
                     <img
@@ -189,7 +189,8 @@ export default function ProductsTab({ notify }) {
                     className="btn btn-ghost btn-small"
                     onClick={() => startEdit(product)}
                   >
-                    ✏️ Edit
+                    <Icon name="edit-2" size={15} />
+                    Edit
                   </button>
                 )}
               </div>
@@ -274,7 +275,14 @@ export default function ProductsTab({ notify }) {
                   )}
                   <div className="action-row">
                     <button type="submit" className="btn btn-primary" disabled={saving}>
-                      {saving ? "Saving…" : "Save changes"}
+                      {saving ? (
+                        "Saving…"
+                      ) : (
+                        <>
+                          <Icon name="tick-circle" size={16} />
+                          Save changes
+                        </>
+                      )}
                     </button>
                     <button
                       type="button"
@@ -282,6 +290,7 @@ export default function ProductsTab({ notify }) {
                       disabled={saving}
                       onClick={cancelEdit}
                     >
+                      <Icon name="close-circle" size={16} />
                       Cancel
                     </button>
                   </div>

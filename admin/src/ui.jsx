@@ -1,3 +1,5 @@
+import { Icon } from "./icons";
+
 export function money(value) {
   const amount = Number(value || 0);
   return `$${amount.toFixed(2)}`;
@@ -45,10 +47,24 @@ export function PaymentBadge({ status }) {
   return <Badge tone={paid ? "ok" : "warn"}>{paid ? "Paid" : "Unpaid"}</Badge>;
 }
 
-export function alertTypeLabel(type) {
-  if (type === "out_of_stock") return "⚠️ Out of stock";
-  if (type === "handoff") return "🙋 Human handoff";
-  return `🔔 ${type || "alert"}`;
+const ALERT_TYPES = {
+  out_of_stock: { label: "Out of stock", icon: "box-remove", tone: "warn" },
+  handoff: { label: "Human handoff", icon: "message-question", tone: "info" },
+};
+
+export function alertTypeInfo(type) {
+  if (ALERT_TYPES[type]) return ALERT_TYPES[type];
+  return { label: type || "alert", icon: "notification", tone: "neutral" };
+}
+
+export function AlertTypeBadge({ type }) {
+  const info = alertTypeInfo(type);
+  return (
+    <Badge tone={info.tone}>
+      <Icon name={info.icon} size={13} strokeWidth={1.9} />
+      <span>{info.label}</span>
+    </Badge>
+  );
 }
 
 export function Loading({ label = "Loading…" }) {
@@ -64,12 +80,13 @@ export function ErrorBox({ message, onRetry }) {
   return (
     <div className="state-card" role="alert">
       <span className="state-icon" aria-hidden="true">
-        ⚠️
+        <Icon name="danger" size={30} />
       </span>
       <p className="state-title">Something went wrong</p>
       <p>{message}</p>
       {onRetry && (
         <button type="button" className="btn btn-ghost btn-small" onClick={onRetry}>
+          <Icon name="refresh-2" size={14} />
           Try again
         </button>
       )}
@@ -77,14 +94,30 @@ export function ErrorBox({ message, onRetry }) {
   );
 }
 
-export function Empty({ icon = "📭", title, hint }) {
+export function Empty({ icon = "box", title, hint }) {
   return (
     <div className="state-card state-empty">
       <span className="state-icon" aria-hidden="true">
-        {icon}
+        <Icon name={icon} size={30} />
       </span>
       <p className="state-title">{title}</p>
       {hint && <p>{hint}</p>}
+    </div>
+  );
+}
+
+export function SearchInput({ value, onChange, placeholder, label }) {
+  return (
+    <div className="search-wrap">
+      <Icon name="search-normal" size={17} />
+      <input
+        className="input search-input"
+        type="search"
+        placeholder={placeholder}
+        aria-label={label}
+        value={value}
+        onChange={onChange}
+      />
     </div>
   );
 }
@@ -98,7 +131,7 @@ export function RefreshButton({ onClick, busy }) {
       disabled={busy}
     >
       <span className={`refresh-icon ${busy ? "spinning" : ""}`} aria-hidden="true">
-        ↻
+        <Icon name="refresh-2" size={15} />
       </span>
       {busy ? "Loading…" : "Refresh"}
     </button>

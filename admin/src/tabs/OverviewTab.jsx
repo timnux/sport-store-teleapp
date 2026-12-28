@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { api } from "../api";
+import { Icon } from "../icons";
 import {
   Empty,
   ErrorBox,
@@ -8,7 +9,7 @@ import {
   PaymentBadge,
   RefreshButton,
   StatusBadge,
-  alertTypeLabel,
+  alertTypeInfo,
   formatDate,
   money,
 } from "../ui";
@@ -132,12 +133,13 @@ export default function OverviewTab({ onOpenTab }) {
         <div className="card-head">
           <h3>Recent orders</h3>
           <button type="button" className="link-btn" onClick={() => onOpenTab("orders")}>
-            View all →
+            View all
+            <Icon name="arrow-right" size={14} />
           </button>
         </div>
         {data.recent_orders.length === 0 ? (
           <Empty
-            icon="🧾"
+            icon="receipt-item"
             title="No orders yet"
             hint="New Telegram and web orders will appear here."
           />
@@ -178,7 +180,7 @@ export default function OverviewTab({ onOpenTab }) {
         </div>
         {data.low_stock.length === 0 ? (
           <Empty
-            icon="📦"
+            icon="box-tick"
             title="Stock looks healthy"
             hint="No products at or below the low-stock threshold."
           />
@@ -218,33 +220,40 @@ export default function OverviewTab({ onOpenTab }) {
         <div className="card-head">
           <h3>Open alerts</h3>
           <button type="button" className="link-btn" onClick={() => onOpenTab("alerts")}>
-            View all →
+            View all
+            <Icon name="arrow-right" size={14} />
           </button>
         </div>
         {data.recent_alerts.length === 0 ? (
           <Empty
-            icon="🔔"
+            icon="notification-bing"
             title="No open alerts"
             hint="Human handoffs and out-of-stock requests will show up here."
           />
         ) : (
           <ul className="row-list">
-            {data.recent_alerts.map((alert) => (
-              <li key={alert.alert_id}>
-                <button type="button" className="row-btn" onClick={() => onOpenTab("alerts")}>
-                  <div className="row-main">
-                    <div className="row-title">{alertTypeLabel(alert.type)}</div>
-                    <div className="row-sub">
-                      {alert.reason}
-                      {alert.message ? ` — “${alert.message.slice(0, 80)}${alert.message.length > 80 ? "…" : ""}”` : ""}
+            {data.recent_alerts.map((alert) => {
+              const typeInfo = alertTypeInfo(alert.type);
+              return (
+                <li key={alert.alert_id}>
+                  <button type="button" className="row-btn" onClick={() => onOpenTab("alerts")}>
+                    <div className="row-main">
+                      <div className="row-title alert-type">
+                        <Icon name={typeInfo.icon} size={15} />
+                        {typeInfo.label}
+                      </div>
+                      <div className="row-sub">
+                        {alert.reason}
+                        {alert.message ? ` — “${alert.message.slice(0, 80)}${alert.message.length > 80 ? "…" : ""}”` : ""}
+                      </div>
                     </div>
-                  </div>
-                  <div className="row-side">
-                    <span className="muted small">{formatDate(alert.created_at)}</span>
-                  </div>
-                </button>
-              </li>
-            ))}
+                    <div className="row-side">
+                      <span className="muted small">{formatDate(alert.created_at)}</span>
+                    </div>
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>

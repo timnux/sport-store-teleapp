@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { api } from "../api";
-import { Empty, Loading, RefreshButton, formatDate, money } from "../ui";
+import { Icon } from "../icons";
+import { Empty, Loading, RefreshButton, SearchInput, formatDate, money } from "../ui";
 
 export default function CustomersTab() {
   const [query, setQuery] = useState("");
@@ -34,13 +35,11 @@ export default function CustomersTab() {
         <RefreshButton onClick={load} busy={loading} />
       </div>
 
-      <input
-        className="input search-input"
-        type="search"
-        placeholder="Search name, phone, address or ID…"
-        aria-label="Search customers"
+      <SearchInput
         value={query}
         onChange={(event) => setQuery(event.target.value)}
+        placeholder="Search name, phone, address or ID…"
+        label="Search customers"
       />
 
       {error && (
@@ -53,7 +52,7 @@ export default function CustomersTab() {
         <Loading label="Loading customers…" />
       ) : !loading && customers.length === 0 && !error ? (
         <Empty
-          icon="👥"
+          icon="profile-2user"
           title={query.trim() ? "No matching customers" : "No customers yet"}
           hint={
             query.trim()
@@ -82,9 +81,17 @@ export default function CustomersTab() {
             {(customer.phone || customer.address) && (
               <div className="customer-details">
                 {customer.phone && (
-                  <a href={`tel:${customer.phone}`}>📞 {customer.phone}</a>
+                  <a className="customer-link" href={`tel:${customer.phone}`}>
+                    <Icon name="call" size={15} />
+                    <span>{customer.phone}</span>
+                  </a>
                 )}
-                {customer.address && <div>📍 {customer.address}</div>}
+                {customer.address && (
+                  <div className="customer-address">
+                    <Icon name="location" size={15} />
+                    <span>{customer.address}</span>
+                  </div>
+                )}
               </div>
             )}
 

@@ -307,6 +307,16 @@ npm run build      # writes admin/dist/ (commit the updated dist)
 The React app requires no environment variables; it calls
 `/api/admin/*` on the same origin.
 
+**Icons**
+
+UI icons come from [Iconsax](https://iconsax.dev/) (free license, commercial
+use allowed). Only the icons actually used (linear style) are vendored as
+inline SVG paths in `admin/src/icons.jsx` and rendered by the local `Icon`
+component with `currentColor`, so there is no icon CDN, font or runtime
+package dependency. To add an icon, download
+`https://iconsax.dev/icons/Category/<Category>/vuesax/linear/<name>.svg` and
+add its inner paths to `PATHS` in `admin/src/icons.jsx`.
+
 ## Run locally with Docker (one command, no tunnel)
 
 If you want to stop using Railway (e.g. billing) and run the bot on your own

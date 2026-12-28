@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ApiError, api, getInitData, initTelegram } from "./api";
+import { Icon } from "./icons";
 import AlertsTab from "./tabs/AlertsTab";
 import CustomersTab from "./tabs/CustomersTab";
 import OrdersTab from "./tabs/OrdersTab";
@@ -8,12 +9,18 @@ import OverviewTab from "./tabs/OverviewTab";
 import ProductsTab from "./tabs/ProductsTab";
 
 const TABS = [
-  { id: "overview", label: "Overview", icon: "📊" },
-  { id: "orders", label: "Orders", icon: "🧾" },
-  { id: "products", label: "Products", icon: "📦" },
-  { id: "customers", label: "Customers", icon: "👥" },
-  { id: "alerts", label: "Alerts", icon: "🔔" },
+  { id: "overview", label: "Overview", icon: "category" },
+  { id: "orders", label: "Orders", icon: "receipt-item" },
+  { id: "products", label: "Products", icon: "box" },
+  { id: "customers", label: "Customers", icon: "profile-2user" },
+  { id: "alerts", label: "Alerts", icon: "notification-bing" },
 ];
+
+const TOAST_ICONS = {
+  ok: "tick-circle",
+  error: "danger",
+  info: "info-circle",
+};
 
 export default function App() {
   const [boot, setBoot] = useState({ status: "loading", user: null, message: "" });
@@ -83,7 +90,7 @@ export default function App() {
       <div className="boot">
         <div className="boot-card" role="alert">
           <div className="boot-icon" aria-hidden="true">
-            🔒
+            <Icon name="lock" size={40} strokeWidth={1.5} />
           </div>
           <h1>Admin Dashboard</h1>
           <p>{boot.message}</p>
@@ -103,7 +110,10 @@ export default function App() {
       <header className="app-header">
         <div className="header-top">
           <div>
-            <p className="eyebrow">Sport Store</p>
+            <p className="eyebrow">
+              <Icon name="shop" size={15} />
+              Sport Store
+            </p>
             <h1>Admin Dashboard</h1>
           </div>
           <div className="manager-chip" title={user.username ? `@${user.username}` : ""}>
@@ -133,7 +143,7 @@ export default function App() {
             onClick={() => setTab(item.id)}
           >
             <span className="tab-icon" aria-hidden="true">
-              {item.icon}
+              <Icon name={item.icon} size={22} />
             </span>
             <span className="tab-label">{item.label}</span>
           </button>
@@ -148,7 +158,7 @@ export default function App() {
           aria-live="polite"
         >
           <span className="toast-icon" aria-hidden="true">
-            {toast.kind === "error" ? "⚠️" : toast.kind === "info" ? "ℹ️" : "✅"}
+            <Icon name={TOAST_ICONS[toast.kind] || TOAST_ICONS.ok} size={18} />
           </span>
           <span>{toast.text}</span>
         </div>

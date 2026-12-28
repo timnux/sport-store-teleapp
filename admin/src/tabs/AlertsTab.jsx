@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { api } from "../api";
+import { Icon } from "../icons";
 import {
+  AlertTypeBadge,
   Badge,
   Empty,
-  ErrorBox,
   Loading,
   RefreshButton,
-  alertTypeLabel,
   formatDate,
 } from "../ui";
 
@@ -93,15 +93,13 @@ export default function AlertsTab({ notify }) {
         <Loading label="Loading alerts…" />
       ) : !loading && alerts.length === 0 && !error ? (
         <Empty
-          icon="🔔"
+          icon="notification-bing"
           title={filter === "open" ? "No open alerts" : "No alerts found"}
           hint="Human handoffs and out-of-stock requests will show up here."
         />
       ) : (
         alerts.map((alert) => {
           const open = alert.status === "open";
-          const typeTone =
-            alert.type === "out_of_stock" ? "warn" : alert.type === "handoff" ? "info" : "neutral";
           return (
             <article
               key={alert.alert_id}
@@ -109,7 +107,7 @@ export default function AlertsTab({ notify }) {
             >
               <div className="alert-head">
                 <div className="badge-row">
-                  <Badge tone={typeTone}>{alertTypeLabel(alert.type)}</Badge>
+                  <AlertTypeBadge type={alert.type} />
                   <Badge tone={open ? "danger" : "ok"}>
                     {open ? "Open" : "Resolved"}
                   </Badge>
@@ -132,7 +130,14 @@ export default function AlertsTab({ notify }) {
                     disabled={busyId === alert.alert_id}
                     onClick={() => resolve(alert)}
                   >
-                    {busyId === alert.alert_id ? "Resolving…" : "✓ Mark resolved"}
+                    {busyId === alert.alert_id ? (
+                      "Resolving…"
+                    ) : (
+                      <>
+                        <Icon name="tick-circle" size={15} />
+                        Mark resolved
+                      </>
+                    )}
                   </button>
                 </div>
               )}
