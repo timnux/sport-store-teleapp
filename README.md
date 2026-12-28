@@ -250,6 +250,63 @@ Start the server as usual and open `http://localhost:8000/shop/`:
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
+### Customer Shop Mini App (`/shop/`)
+
+The same `/shop/` page is the customer-facing Telegram Mini App (the bot's
+default menu button "Shop" opens it with `initData`). In a plain browser it
+falls back to the public `/api/products` + `/api/orders` checkout without any
+Mini App chrome.
+
+**Access control**
+
+- Every `/api/shop/*` request must send `X-Telegram-Init-Data` with
+  `Telegram.WebApp.initData`. The backend verifies the HMAC signature and
+  rejects data older than 24 hours (`401`).
+- Any Telegram user is accepted (unlike `/api/admin/*`, which is manager-only).
+- Order history is scoped strictly to `Orders.customer_chat_id == user.id`
+  from the verified initData. Orders are never matched by phone/name or by any
+  id sent in the request body.
+- Checkout stores `channel = "telegram"`, `customer_chat_id = user.id` and
+  `language = "Khmer"` when the Telegram `language_code` starts with `km`,
+  else `"English"`. Manager confirm/reject/mark-paid notifications then reach
+  the customer in Telegram as usual.
+
+**Endpoints**
+
+- `GET /api/shop/session` — `{"user": {...}, "profile": {"name", "phone",
+  "address"}, "orders_count": n}`; the profile prefills checkout from the
+  customer's latest order (falling back to the Telegram name).
+- `GET /api/shop/orders` — `{"orders": [...], "count": n}` newest first; each
+  order has `order_id`, `customer`, `items`, `total`, `status`,
+  `payment_status`, `created_at`, `channel`.
+- `POST /api/shop/orders` — same body as `POST /api/orders` (name, phone,
+  address, items). Creates the order through `place_shop_order` →
+  `create_order` (reserves stock, status `pending`, manager gets
+  Confirm/Reject buttons) and returns
+  `{"ok": true, "order": {"order_id", "items", "total", "status",
+  "payment_status": "unpaid"}}`. `400` invalid customer fields, `409`
+  stock/product error, `422` malformed body.
+
+**Mini App UI**
+
+- Tabs **Shop** / **My orders** appear only when `Telegram.WebApp.initData` is
+  non-empty; the header greets the user by first name.
+- **My orders** shows order cards with status badges (Waiting for
+  confirmation / Confirmed / Rejected), a Paid / Unpaid badge for confirmed
+  orders, item lines, total and date, plus Refresh, loading/empty/error states
+  and an auth banner with Retry when the session cannot be loaded.
+- Checkout prefills name/phone/address from the session profile, notes that
+  the order will appear in My orders, and posts to `/api/shop/orders` (with a
+  session-expired message on 401).
+- After ordering, the result panel shows **View my orders**; status polling
+  updates the panel and silently refreshes the history when the status
+  changes.
+- Telegram integration: `ready()` / `expand()`, light/dark theme via
+  `themeChanged`, and `BackButton` closes the cart or returns from My orders.
+- Icons use the same vendored linear Iconsax SVGs as the Admin Dashboard, in
+  `web/icons.js` (`ShopIcons.svg` / `ShopIcons.hydrate`) with `currentColor`
+  and no emoji; there is no build step for the shop.
+
 ## Admin Dashboard Mini App (`/admin/`)
 
 A manager-only Telegram Mini App (React + Vite) for running the shop from
@@ -409,5 +466,5 @@ regularly (File → Make a copy on a schedule).
 - [x] Step 1: Web catalog (HTML/CSS/JS from `/api/products`, served at `/shop/`)
 - [x] Step 2: Cart + checkout via `create_order` (web orders use the same stock/manager flow)
 - [x] Admin Dashboard Mini App at `/admin/` (manager-only, initData verified; orders, products, customers, stats, alerts)
-- [ ] Step 3: Customer Shop Mini App — verify `initData` + order history in `/shop/`
+- [x] Step 3: Customer Shop Mini App — verify `initData` + order history in `/shop/`
 - [ ] Step 4: Move Google Sheets to Supabase (if customers grow)

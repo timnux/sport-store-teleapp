@@ -39,8 +39,8 @@ def _phone_number(value):
     return ("+" if text.startswith("+") else "") + digits
 
 
-def place_web_order(data: OrderIn) -> dict:
-    """Validate a web checkout and create the order through the shared create_order tool."""
+def _place_order(data: OrderIn, *, channel, chat_id, language) -> dict:
+    """Shared checkout validation + create_order call for web and Mini App orders."""
     name = _clean(data.name, 120)
     address = _clean(data.address, 400)
     if not name:
@@ -59,9 +59,9 @@ def place_web_order(data: OrderIn) -> dict:
         "name": name,
         "phone": phone,
         "address": address,
-        "channel": "web",
-        "chat_id": "",
-        "language": "English",
+        "channel": channel,
+        "chat_id": chat_id,
+        "language": language,
     }
     result = create_order(customer, items)
     if not result.get("success"):
@@ -77,9 +77,35 @@ def place_web_order(data: OrderIn) -> dict:
         "items": result.get("items", []),
         "total": result.get("total", 0),
         "status": result.get("status", "pending"),
-        "channel": "web",
+        "channel": channel,
+        "customer_chat_id": str(chat_id or ""),
+        "language": language,
         "customer": {"name": name, "phone": phone, "address": address},
     }
+
+
+def place_web_order(data: OrderIn) -> dict:
+    """Validate a web checkout and create the order through the shared create_order tool."""
+    return _place_order(data, channel="web", chat_id="", language="English")
+
+
+def place_shop_order(user, data: OrderIn) -> dict:
+    """Create an order for a verified Shop Mini App user.
+
+    The verified Telegram user id is stored as the order's customer_chat_id
+    (used for order history and Telegram status notifications); it is never
+    read from the request body.
+    """
+    user = user or {}
+    chat_id = str(user.get("id") or "").strip()
+    if not chat_id:
+        raise WebOrderError("Missing Telegram user.", status_code=401)
+    language = (
+        "Khmer"
+        if str(user.get("language_code") or "").strip().lower().startswith("km")
+        else "English"
+    )
+    return _place_order(data, channel="telegram", chat_id=chat_id, language=language)
 
 
 def get_order_status(order_id):
