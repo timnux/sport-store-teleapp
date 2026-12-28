@@ -2,9 +2,9 @@ import os
 import sys
 
 import httpx
+from dotenv import load_dotenv
 
 from app.sheets import ROOT
-from dotenv import load_dotenv
 
 load_dotenv(ROOT / ".env")
 

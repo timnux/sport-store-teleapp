@@ -1,6 +1,10 @@
 """Order payment helpers (mark paid + customer notification)."""
+import logging
+
 from app.sheets import get_sheet
 from app.tools import LOCK, _fmt_id, _read_table, _recipient
+
+logger = logging.getLogger(__name__)
 
 PAID_MESSAGES = {
     "Khmer": (
@@ -112,6 +116,6 @@ async def notify_order_paid(result):
             response = await telegram_bot.send_message(chat_id, text)
             return bool(response is not None and getattr(response, "status_code", 0) == 200)
     except Exception as exc:
-        print("[payments] customer notify error:", type(exc).__name__, exc)
+        logger.warning("[payments] customer notify error: %s: %s", type(exc).__name__, exc)
         return False
     return None

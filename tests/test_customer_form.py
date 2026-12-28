@@ -4,6 +4,10 @@ from unittest.mock import patch
 import app.telegram_bot as tb
 
 
+async def fake_mention_photos(chat_id, text):
+    return None
+
+
 class FakeResponse:
     def __init__(self, status_code=200, text="ok"):
         self.status_code = status_code
@@ -27,7 +31,8 @@ async def test_contact_keyboard_shown_when_form_needed():
 
     tb._last_language.clear()
     with patch.object(tb, "agent_chat", fake_agent_chat), \
-            patch.object(tb, "send_message", fake_send):
+            patch.object(tb, "send_message", fake_send), \
+            patch.object(tb, "send_mentioned_product_photos", fake_mention_photos):
         await tb.handle_update({
             "update_id": 930001,
             "message": {"chat": {"id": 555}, "from": {"id": 555}, "text": "I want to buy Nike size 42"},
@@ -59,7 +64,8 @@ async def test_keyboard_shown_when_reply_asks_for_phone_or_address():
 
     tb._last_language.clear()
     with patch.object(tb, "agent_chat", fake_agent_chat), \
-            patch.object(tb, "send_message", fake_send):
+            patch.object(tb, "send_message", fake_send), \
+            patch.object(tb, "send_mentioned_product_photos", fake_mention_photos):
         await tb.handle_update({
             "update_id": 930051,
             "message": {"chat": {"id": 555}, "from": {"id": 555}, "text": "I want to buy Nike size 42"},
@@ -88,7 +94,8 @@ async def test_shared_contact_and_location_keep_khmer_language():
     tb._last_language.clear()
     tb._last_language["555"] = "Khmer"
     with patch.object(tb, "agent_chat", fake_agent_chat), \
-            patch.object(tb, "send_message", fake_send):
+            patch.object(tb, "send_message", fake_send), \
+            patch.object(tb, "send_mentioned_product_photos", fake_mention_photos):
         await tb.handle_update({
             "update_id": 930101,
             "message": {
@@ -134,7 +141,8 @@ async def test_keyboard_removed_after_details_complete():
 
     tb._last_language.clear()
     with patch.object(tb, "agent_chat", fake_agent_chat), \
-            patch.object(tb, "send_message", fake_send):
+            patch.object(tb, "send_message", fake_send), \
+            patch.object(tb, "send_mentioned_product_photos", fake_mention_photos):
         await tb.handle_update({
             "update_id": 930201,
             "message": {"chat": {"id": 555}, "from": {"id": 555}, "text": "yes"},

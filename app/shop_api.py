@@ -8,6 +8,7 @@ Telegram user id scopes everything: order history only includes orders whose
 """
 import asyncio
 import json
+import logging
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
 
@@ -17,6 +18,7 @@ from app.telegram_bot import notify_manager_new_order
 from app.tools import _fmt_id, _num, _read_table
 from app.web_orders import OrderIn, WebOrderError, place_shop_order
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/shop", tags=["shop"])
 
 
@@ -107,7 +109,7 @@ async def _notify_manager(order):
     try:
         await notify_manager_new_order(order)
     except Exception as exc:
-        print("[shop] manager notify error:", type(exc).__name__, exc)
+        logger.warning("[shop] manager notify error: %s: %s", type(exc).__name__, exc)
 
 
 @router.get("/session")

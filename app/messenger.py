@@ -1,11 +1,13 @@
 import asyncio
+import logging
 import os
 
 import httpx
 from fastapi import Request
 from fastapi.responses import PlainTextResponse
 
-from app.agent import chat as agent_chat, detect_language
+from app.agent import chat as agent_chat
+from app.agent import detect_language
 from app.order_flow import clear_draft
 from app.telegram_bot import (
     HANDOFF_REPLY,
@@ -15,6 +17,8 @@ from app.telegram_bot import (
     notify_manager_new_order,
     notify_manager_out_of_stock,
 )
+
+logger = logging.getLogger(__name__)
 
 GRAPH_API = "https://graph.facebook.com/v21.0"
 
@@ -32,7 +36,7 @@ def _verify_token():
 async def send_messenger_text(recipient_id, text):
     token = _page_token()
     if not token:
-        print("[messenger] MESSENGER_PAGE_ACCESS_TOKEN is not set; skipping send")
+        logger.warning("[messenger] MESSENGER_PAGE_ACCESS_TOKEN is not set; skipping send")
         return None
     if not recipient_id:
         return None
@@ -45,7 +49,7 @@ async def send_messenger_text(recipient_id, text):
     async with httpx.AsyncClient(timeout=20) as client:
         response = await client.post(url, json=payload)
     if response.status_code != 200:
-        print("[messenger] send failed:", response.status_code, response.text[:300])
+        logger.warning("[messenger] send failed: %s %.300s", response.status_code, response.text)
     return response
 
 
@@ -94,7 +98,7 @@ async def _process_user_text(psid, text, locale=""):
         try:
             await notify_manager_handoff(handoff_reason, psid, text, "messenger")
         except Exception as exc:
-            print("[messenger] manager alert error:", type(exc).__name__, exc)
+            logger.warning("[messenger] manager alert error: %s: %s", type(exc).__name__, exc)
         return
 
     created_orders = []
@@ -111,13 +115,13 @@ async def _process_user_text(psid, text, locale=""):
         )
         await send_messenger_text(psid, reply)
     except Exception as exc:
-        print("[messenger] error:", type(exc).__name__, exc)
+        logger.warning("[messenger] error: %s: %s", type(exc).__name__, exc)
 
     for order in created_orders:
         try:
             await notify_manager_new_order(order)
         except Exception as exc:
-            print("[messenger] manager notify error:", type(exc).__name__, exc)
+            logger.warning("[messenger] manager notify error: %s: %s", type(exc).__name__, exc)
 
     for alert in alerts:
         try:
@@ -131,7 +135,7 @@ async def _process_user_text(psid, text, locale=""):
                     "messenger",
                 )
         except Exception as exc:
-            print("[messenger] manager alert error:", type(exc).__name__, exc)
+            logger.warning("[messenger] manager alert error: %s: %s", type(exc).__name__, exc)
 
 
 async def send_order_status_message(order, status):
@@ -148,5 +152,5 @@ async def send_order_status_message(order, status):
         )
         return bool(response is not None and response.status_code == 200)
     except Exception as exc:
-        print("[messenger] customer notify error:", type(exc).__name__, exc)
+        logger.warning("[messenger] customer notify error: %s: %s", type(exc).__name__, exc)
         return False

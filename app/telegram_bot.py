@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import os
 
 import httpx
@@ -6,14 +7,16 @@ import httpx
 from app.agent import (
     FALLBACK_TEXT,
     FALLBACK_TEXT_EN,
-    chat as agent_chat,
+    _is_image_url,
     detect_language,
     transcribe_audio,
-    _is_image_url,
 )
+from app.agent import chat as agent_chat
 from app.order_flow import clear_draft
 from app.sheets import get_sheet
 from app.tools import KHMER_DIGITS, _fmt_id, _num, _read_table, update_order_status
+
+logger = logging.getLogger(__name__)
 
 TELEGRAM_API = "https://api.telegram.org"
 WEBHOOK_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
@@ -166,7 +169,7 @@ async def send_message(chat_id, text, reply_markup=None):
         payload["reply_markup"] = reply_markup
     response = await _post("sendMessage", payload)
     if response.status_code != 200:
-        print("[telegram] sendMessage failed:", response.status_code, response.text[:300])
+        logger.warning("[telegram] sendMessage failed: %s %.300s", response.status_code, response.text)
     return response
 
 
@@ -176,7 +179,7 @@ async def send_photo(chat_id, photo_url, caption=None):
         payload["caption"] = _clean(caption)[:1024]
     response = await _post("sendPhoto", payload)
     if response.status_code != 200:
-        print("[telegram] sendPhoto failed:", response.status_code, response.text[:300])
+        logger.warning("[telegram] sendPhoto failed: %s %.300s", response.status_code, response.text)
     return response
 
 
@@ -207,9 +210,9 @@ async def send_mentioned_product_photos(chat_id, text):
             try:
                 await send_photo(chat_id, img, caption=caption)
             except Exception as exc:
-                print("[telegram] sendPhoto error:", type(exc).__name__, exc)
+                logger.warning("[telegram] sendPhoto error: %s: %s", type(exc).__name__, exc)
     except Exception as exc:
-        print("[telegram] product image lookup error:", type(exc).__name__, exc)
+        logger.warning("[telegram] product image lookup error: %s: %s", type(exc).__name__, exc)
 
 
 async def download_telegram_file(file_id):
@@ -220,15 +223,15 @@ async def download_telegram_file(file_id):
             params={"file_id": file_id},
         )
         if info.status_code != 200:
-            print("[telegram] getFile failed:", info.status_code)
+            logger.warning("[telegram] getFile failed: %s", info.status_code)
             return None
         file_path = (info.json().get("result") or {}).get("file_path")
         if not file_path:
-            print("[telegram] getFile returned no file_path")
+            logger.warning("[telegram] getFile returned no file_path")
             return None
         file_response = await client.get(f"{TELEGRAM_API}/file/bot{token}/{file_path}")
         if file_response.status_code != 200:
-            print("[telegram] file download failed:", file_response.status_code)
+            logger.warning("[telegram] file download failed: %s", file_response.status_code)
             return None
         return file_response.content
 
@@ -241,7 +244,7 @@ async def answer_callback_query(callback_query_id, text="", show_alert=False):
     }
     response = await _post("answerCallbackQuery", payload)
     if response.status_code != 200:
-        print("[telegram] answerCallbackQuery failed:", response.status_code, response.text[:300])
+        logger.warning("[telegram] answerCallbackQuery failed: %s %.300s", response.status_code, response.text)
     return response
 
 
@@ -255,7 +258,7 @@ async def edit_message_text(chat_id, message_id, text, reply_markup=None):
         payload["reply_markup"] = reply_markup
     response = await _post("editMessageText", payload)
     if response.status_code != 200 and "message is not modified" not in response.text:
-        print("[telegram] editMessageText failed:", response.status_code, response.text[:300])
+        logger.warning("[telegram] editMessageText failed: %s %.300s", response.status_code, response.text)
     return response
 
 
@@ -340,7 +343,7 @@ def customer_message(status, language, order_id):
 async def notify_manager_new_order(order):
     manager_chat_id = _manager_chat_id()
     if not manager_chat_id:
-        print("[telegram] MANAGER_CHAT_ID is not set; skipping manager notification")
+        logger.warning("[telegram] MANAGER_CHAT_ID is not set; skipping manager notification")
         return None
     order_id = str((order or {}).get("order_id") or "").strip()
     if not order_id:
@@ -387,7 +390,7 @@ async def handle_callback_query(callback_query):
 
     manager_chat_id = _manager_chat_id()
     if not manager_chat_id or str(chat_id).strip() != manager_chat_id:
-        print("[telegram] unauthorized callback query from chat", chat_id)
+        logger.warning("[telegram] unauthorized callback query from chat %s", chat_id)
         if callback_id:
             await answer_callback_query(callback_id, "Not authorized.")
         return
@@ -406,7 +409,7 @@ async def handle_callback_query(callback_query):
     try:
         result = await asyncio.to_thread(update_order_status, order_id, new_status)
     except Exception as exc:
-        print("[telegram] update_order_status error:", type(exc).__name__, exc)
+        logger.warning("[telegram] update_order_status error: %s: %s", type(exc).__name__, exc)
         if callback_id:
             await answer_callback_query(callback_id, "Error updating order.", show_alert=True)
         return
@@ -425,7 +428,7 @@ async def handle_callback_query(callback_query):
 
                 customer_notified = await send_order_status_message(result, status)
             except Exception as exc:
-                print("[telegram] messenger notify error:", type(exc).__name__, exc)
+                logger.warning("[telegram] messenger notify error: %s: %s", type(exc).__name__, exc)
                 customer_notified = False
         elif channel in ("", "telegram") and customer_chat_id:
             try:
@@ -435,7 +438,7 @@ async def handle_callback_query(callback_query):
                 )
                 customer_notified = response.status_code == 200
             except Exception as exc:
-                print("[telegram] customer message error:", type(exc).__name__, exc)
+                logger.warning("[telegram] customer message error: %s: %s", type(exc).__name__, exc)
                 customer_notified = False
 
         if customer_notified is True:
@@ -524,14 +527,14 @@ def _log_manager_alert(alert_type, channel, chat_id, reason, message):
 
         return log_alert(alert_type, channel, chat_id, reason, message)
     except Exception as exc:
-        print("[telegram] alert log error:", type(exc).__name__, exc)
+        logger.warning("[telegram] alert log error: %s: %s", type(exc).__name__, exc)
         return None
 
 
 async def notify_manager_out_of_stock(event, chat_id, user_text, channel="telegram"):
     manager_chat_id = _manager_chat_id()
     if not manager_chat_id:
-        print("[telegram] MANAGER_CHAT_ID is not set; skipping out-of-stock alert")
+        logger.warning("[telegram] MANAGER_CHAT_ID is not set; skipping out-of-stock alert")
         return None
     event = event or {}
     name = event.get("name") or f"Product {event.get('product_id', '')}"
@@ -549,7 +552,7 @@ async def notify_manager_out_of_stock(event, chat_id, user_text, channel="telegr
 async def notify_manager_handoff(reason, chat_id, user_text, channel="telegram"):
     manager_chat_id = _manager_chat_id()
     if not manager_chat_id:
-        print("[telegram] MANAGER_CHAT_ID is not set; skipping handoff alert")
+        logger.warning("[telegram] MANAGER_CHAT_ID is not set; skipping handoff alert")
         return None
     _log_manager_alert("handoff", channel, chat_id, reason or "customer request", user_text)
     text = "\n".join([
@@ -571,14 +574,14 @@ async def _process_user_text(chat_id, text, language_override=None):
         try:
             await send_message(chat_id, WELCOME_TEXT)
         except Exception as exc:
-            print("[telegram] error:", type(exc).__name__, exc)
+            logger.warning("[telegram] error: %s: %s", type(exc).__name__, exc)
         return
 
     if cmd == "/id":
         try:
             await send_message(chat_id, f"Your chat ID is: {chat_id}")
         except Exception as exc:
-            print("[telegram] error:", type(exc).__name__, exc)
+            logger.warning("[telegram] error: %s: %s", type(exc).__name__, exc)
         return
 
     if cmd == "/products":
@@ -609,7 +612,7 @@ async def _process_user_text(chat_id, text, language_override=None):
             try:
                 await send_photo(chat_id, img, caption=caption)
             except Exception as exc:
-                print("[telegram] sendPhoto error:", type(exc).__name__, exc)
+                logger.warning("[telegram] sendPhoto error: %s: %s", type(exc).__name__, exc)
         return
 
     if cmd == "/set_stock":
@@ -669,7 +672,7 @@ async def _process_user_text(chat_id, text, language_override=None):
                 f"✅ Stock updated: {pid} {name} → stock {qty} (reserved {reserved}, available {qty - reserved})",
             )
         except Exception as exc:
-            print("[telegram] set_stock error:", type(exc).__name__, exc)
+            logger.warning("[telegram] set_stock error: %s: %s", type(exc).__name__, exc)
             await send_message(chat_id, f"❌ Failed to update stock: {type(exc).__name__}")
         return
 
@@ -687,7 +690,7 @@ async def _process_user_text(chat_id, text, language_override=None):
         try:
             result = await mark_payment_paid(order_id)
         except Exception as exc:
-            print("[telegram] mark_paid error:", type(exc).__name__, exc)
+            logger.warning("[telegram] mark_paid error: %s: %s", type(exc).__name__, exc)
             await send_message(chat_id, f"❌ Failed to mark order {order_id} as paid: {type(exc).__name__}")
             return
         actual_id = result.get("order_id") or order_id
@@ -717,11 +720,11 @@ async def _process_user_text(chat_id, text, language_override=None):
                 reply_markup={"remove_keyboard": True},
             )
         except Exception as exc:
-            print("[telegram] error:", type(exc).__name__, exc)
+            logger.warning("[telegram] error: %s: %s", type(exc).__name__, exc)
         try:
             await notify_manager_handoff(handoff_reason, chat_id, text, "telegram")
         except Exception as exc:
-            print("[telegram] manager alert error:", type(exc).__name__, exc)
+            logger.warning("[telegram] manager alert error: %s: %s", type(exc).__name__, exc)
         return
 
     created_orders = []
@@ -746,20 +749,20 @@ async def _process_user_text(chat_id, text, language_override=None):
         await send_message(chat_id, reply, reply_markup=reply_markup)
         await send_mentioned_product_photos(chat_id, text)
     except Exception as exc:
-        print("[telegram] error:", type(exc).__name__, exc)
+        logger.warning("[telegram] error: %s: %s", type(exc).__name__, exc)
         try:
             await send_message(
                 chat_id,
                 FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN,
             )
         except Exception as send_exc:
-            print("[telegram] fallback send error:", type(send_exc).__name__, send_exc)
+            logger.warning("[telegram] fallback send error: %s: %s", type(send_exc).__name__, send_exc)
 
     for order in created_orders:
         try:
             await notify_manager_new_order(order)
         except Exception as exc:
-            print("[telegram] manager notify error:", type(exc).__name__, exc)
+            logger.warning("[telegram] manager notify error: %s: %s", type(exc).__name__, exc)
 
     for alert in alerts:
         try:
@@ -773,7 +776,7 @@ async def _process_user_text(chat_id, text, language_override=None):
                     "telegram",
                 )
         except Exception as exc:
-            print("[telegram] manager alert error:", type(exc).__name__, exc)
+            logger.warning("[telegram] manager alert error: %s: %s", type(exc).__name__, exc)
 
 
 def _chat_language(chat_id, message):
@@ -839,7 +842,7 @@ async def handle_voice_message(chat_id, message, voice):
     try:
         audio_bytes = await download_telegram_file(file_id)
     except Exception as exc:
-        print("[telegram] voice download error:", type(exc).__name__, exc)
+        logger.warning("[telegram] voice download error: %s: %s", type(exc).__name__, exc)
         audio_bytes = None
 
     if not audio_bytes:
@@ -850,7 +853,7 @@ async def handle_voice_message(chat_id, message, voice):
     try:
         transcript = await asyncio.to_thread(transcribe_audio, audio_bytes, mime_type)
     except Exception as exc:
-        print("[telegram] transcription error:", type(exc).__name__, exc)
+        logger.warning("[telegram] transcription error: %s: %s", type(exc).__name__, exc)
         await send_message(chat_id, VOICE_ERROR_TEXT[language])
         return
 
@@ -859,7 +862,7 @@ async def handle_voice_message(chat_id, message, voice):
         await send_message(chat_id, VOICE_EMPTY_TEXT[language])
         return
 
-    print("[telegram] voice transcribed, chars:", len(transcript))
+    logger.info("[telegram] voice transcribed, chars: %d", len(transcript))
     await _process_user_text(chat_id, transcript)
 
 
@@ -884,7 +887,7 @@ async def handle_update(update):
         try:
             await handle_voice_message(chat_id, message, voice)
         except Exception as exc:
-            print("[telegram] voice error:", type(exc).__name__, exc)
+            logger.warning("[telegram] voice error: %s: %s", type(exc).__name__, exc)
         return
 
     contact = message.get("contact")
@@ -892,7 +895,7 @@ async def handle_update(update):
         try:
             await handle_contact_message(chat_id, message, contact)
         except Exception as exc:
-            print("[telegram] contact error:", type(exc).__name__, exc)
+            logger.warning("[telegram] contact error: %s: %s", type(exc).__name__, exc)
         return
 
     venue = message.get("venue")
@@ -901,7 +904,7 @@ async def handle_update(update):
         try:
             await handle_location_message(chat_id, message, location, venue)
         except Exception as exc:
-            print("[telegram] location error:", type(exc).__name__, exc)
+            logger.warning("[telegram] location error: %s: %s", type(exc).__name__, exc)
         return
 
     if not text:

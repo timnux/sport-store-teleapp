@@ -3,7 +3,6 @@ from unittest.mock import patch
 
 import app.telegram_bot as tb
 
-
 PRODUCT_ROW = [
     "001", "Nike Air Zoom size 42", "shoes", "120", "3", "0",
     "https://example.com/nike.jpg", "",

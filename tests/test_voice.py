@@ -5,6 +5,10 @@ from unittest.mock import patch
 import app.telegram_bot as tb
 
 
+async def fake_mention_photos(chat_id, text):
+    return None
+
+
 class FakeResponse:
     def __init__(self, status_code=200, text="ok"):
         self.status_code = status_code
@@ -55,7 +59,8 @@ async def test_voice_is_transcribed_and_sent_to_agent():
     with patch.object(tb, "download_telegram_file", fake_download), \
             patch.object(tb, "transcribe_audio", fake_transcribe), \
             patch.object(tb, "agent_chat", fake_agent_chat), \
-            patch.object(tb, "send_message", fake_send):
+            patch.object(tb, "send_message", fake_send), \
+            patch.object(tb, "send_mentioned_product_photos", fake_mention_photos):
         await tb.handle_update({
             "update_id": 920001,
             "message": {
@@ -94,7 +99,8 @@ async def test_voice_empty_transcript_uses_fallback_language():
     with patch.object(tb, "download_telegram_file", fake_download), \
             patch.object(tb, "transcribe_audio", fake_transcribe), \
             patch.object(tb, "agent_chat", fake_agent_chat), \
-            patch.object(tb, "send_message", fake_send):
+            patch.object(tb, "send_message", fake_send), \
+            patch.object(tb, "send_mentioned_product_photos", fake_mention_photos):
         await tb.handle_update({
             "update_id": 920101,
             "message": {
@@ -131,7 +137,8 @@ async def test_voice_transcription_error_gets_fallback():
     with patch.object(tb, "download_telegram_file", fake_download), \
             patch.object(tb, "transcribe_audio", fake_transcribe), \
             patch.object(tb, "agent_chat", fake_agent_chat), \
-            patch.object(tb, "send_message", fake_send):
+            patch.object(tb, "send_message", fake_send), \
+            patch.object(tb, "send_mentioned_product_photos", fake_mention_photos):
         await tb.handle_update({
             "update_id": 920201,
             "message": {

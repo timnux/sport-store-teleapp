@@ -1,3 +1,4 @@
+import logging
 import re
 import threading
 import uuid
@@ -5,6 +6,8 @@ from contextvars import ContextVar
 from typing import TypedDict
 
 from app.tools import KHMER_DIGITS, _fmt_id, check_stock, create_order
+
+logger = logging.getLogger(__name__)
 
 CURRENT_CONTEXT = ContextVar("current_context", default=None)
 
@@ -135,7 +138,7 @@ def prepare_order(
         customer["name"],
         customer["phone"],
         customer["address"],
-        tuple((l["product_id"], l["qty"]) for l in lines),
+        tuple((item["product_id"], item["qty"]) for item in lines),
     )
 
     with _DRAFTS_LOCK:
@@ -251,7 +254,7 @@ def confirm_order(draft_id: str = "") -> dict:
                     },
                 })
             except Exception as exc:
-                print("[order_flow] on_order_created error:", type(exc).__name__, exc)
+                logger.warning("[order_flow] on_order_created error: %s: %s", type(exc).__name__, exc)
     return result
 
 

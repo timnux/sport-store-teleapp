@@ -1,3 +1,4 @@
+import logging
 import os
 import time
 import uuid
@@ -14,6 +15,8 @@ from app.order_flow import (
 )
 from app.sheets import append_row, get_sheet
 from app.tools import _now, _read_table, check_stock, search_product
+
+logger = logging.getLogger(__name__)
 
 MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 MAX_TOOL_ROUNDS = 6
@@ -139,10 +142,13 @@ def _generate_content(contents, config):
             if not _is_transient_gemini_error(exc) or attempt >= attempts:
                 raise
             delay = GEMINI_RETRY_BASE_DELAY * (2 ** (attempt - 1))
-            print(
-                "[agent] transient Gemini error "
-                f"({type(exc).__name__} code={getattr(exc, 'code', '')}), "
-                f"retry {attempt + 1}/{attempts} in {delay:.1f}s"
+            logger.warning(
+                "[agent] transient Gemini error (%s code=%s), retry %d/%d in %.1fs",
+                type(exc).__name__,
+                getattr(exc, "code", ""),
+                attempt + 1,
+                attempts,
+                delay,
             )
             if delay > 0:
                 time.sleep(delay)
@@ -308,7 +314,7 @@ def chat(
                 response_parts = []
                 for call in calls:
                     args = dict(call.args or {})
-                    print(f"[tool] {call.name}({args})")
+                    logger.info("[tool] %s(%s)", call.name, args)
                     handler = TOOLS.get(call.name)
                     if handler is None:
                         result = {"error": f"Unknown tool: {call.name}"}
@@ -333,7 +339,7 @@ def chat(
                 final_text = FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN
         except Exception as exc:
             # Never leave the customer without a reply when Gemini is down.
-            print("[agent] error:", type(exc).__name__, exc)
+            logger.exception("[agent] error: %s: %s", type(exc).__name__, exc)
             final_text = FALLBACK_TEXT if language == "Khmer" else FALLBACK_TEXT_EN
         form_needed = bool(context.get("needs_customer_form"))
         handoff_requested = context.get("handoff_requested")
@@ -345,7 +351,7 @@ def chat(
         try:
             on_customer_form_needed()
         except Exception as exc:
-            print("[agent] on_customer_form_needed error:", type(exc).__name__, exc)
+            logger.warning("[agent] on_customer_form_needed error: %s: %s", type(exc).__name__, exc)
 
     alerts = []
     seen = set()
@@ -364,7 +370,7 @@ def chat(
             try:
                 on_manager_alert(alert)
             except Exception as exc:
-                print("[agent] on_manager_alert error:", type(exc).__name__, exc)
+                logger.warning("[agent] on_manager_alert error: %s: %s", type(exc).__name__, exc)
     return final_text
 
 

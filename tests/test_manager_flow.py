@@ -6,6 +6,10 @@ from unittest.mock import patch
 import app.telegram_bot as tb
 
 
+async def fake_mention_photos(chat_id, text):
+    return None
+
+
 class FakeResponse:
     def __init__(self, status_code=200, text="ok"):
         self.status_code = status_code
@@ -119,6 +123,7 @@ async def test_manager_notified_on_new_order():
         return "Order created."
 
     with patch.object(tb, "send_message", fake_send), \
+            patch.object(tb, "send_mentioned_product_photos", fake_mention_photos), \
             patch.object(tb, "agent_chat", fake_agent_chat):
         await tb.handle_update({
             "update_id": 910001,
@@ -156,6 +161,7 @@ async def test_confirm_deducts_stock_once_and_messages_khmer_customer():
 
     with patch.object(tb, "update_order_status", backend.update_order_status), \
             patch.object(tb, "send_message", fake_send), \
+            patch.object(tb, "send_mentioned_product_photos", fake_mention_photos), \
             patch.object(tb, "answer_callback_query", fake_answer), \
             patch.object(tb, "edit_message_text", fake_edit):
         first = make_callback_update(910101, "confirm:001")
@@ -208,6 +214,7 @@ async def test_reject_releases_reserved_and_sends_apology():
 
     with patch.object(tb, "update_order_status", backend.update_order_status), \
             patch.object(tb, "send_message", fake_send), \
+            patch.object(tb, "send_mentioned_product_photos", fake_mention_photos), \
             patch.object(tb, "answer_callback_query", fake_answer), \
             patch.object(tb, "edit_message_text", fake_edit):
         await tb.handle_update(make_callback_update(910201, "reject:001"))
@@ -249,6 +256,7 @@ async def test_confirm_then_reject_is_blocked():
 
     with patch.object(tb, "update_order_status", backend.update_order_status), \
             patch.object(tb, "send_message", fake_send), \
+            patch.object(tb, "send_mentioned_product_photos", fake_mention_photos), \
             patch.object(tb, "answer_callback_query", fake_answer), \
             patch.object(tb, "edit_message_text", fake_edit):
         await tb.handle_update(make_callback_update(910301, "reject:001"))
@@ -282,6 +290,7 @@ async def test_unauthorized_callback_is_ignored():
 
     with patch.object(tb, "update_order_status", backend.update_order_status), \
             patch.object(tb, "send_message", fake_send), \
+            patch.object(tb, "send_mentioned_product_photos", fake_mention_photos), \
             patch.object(tb, "answer_callback_query", fake_answer), \
             patch.object(tb, "edit_message_text", fake_edit):
         await tb.handle_update(make_callback_update(910401, "confirm:001", chat_id=123))

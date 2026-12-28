@@ -14,9 +14,11 @@ import httpx
 import uvicorn
 from dotenv import load_dotenv
 
+from app.logging_config import configure_logging
 from app.sheets import ROOT
 
 load_dotenv(ROOT / ".env")
+configure_logging()
 
 from app.main import app as fastapi_app  # noqa: E402
 from app.telegram_bot import handle_update  # noqa: E402

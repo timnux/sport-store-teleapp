@@ -1,6 +1,6 @@
 import json
 import threading
-from datetime import datetime,timezone
+from datetime import datetime, timezone
 
 from app.sheets import append_row, get_sheet
 
@@ -25,7 +25,7 @@ def _read_table(ws):
         if not any(str(c).strip() for c in row):
             continue
         row = row + [""] * (len(headers) - len(row))
-        records.append((row_number, dict(zip(headers, row))))
+        records.append((row_number, dict(zip(headers, row, strict=False))))
     return headers, records
 
 def _col(headers):

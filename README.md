@@ -19,6 +19,7 @@ ai-sales-assistant/
 │   ├── alerts.py           # persistent Alerts tab (handoff / out-of-stock)
 │   ├── telegram_auth.py    # Telegram Mini App initData HMAC verification
 │   ├── shop_api.py         # /api/shop/* customer Mini App API
+│   ├── logging_config.py   # stdlib logging setup (LOG_LEVEL)
 │   └── main.py             # FastAPI app (webhooks, health, shop API)
 ├── web/                    # Phase 2: web catalog + Shop Mini App
 │   ├── index.html
@@ -27,10 +28,14 @@ ai-sales-assistant/
 │   └── icons.js
 ├── scripts/
 │   ├── set_telegram_webhook.py
+│   ├── run_tests.py        # offline test runner (deterministic dummy env)
 │   ├── switch_server.py    # local Docker ↔ cloud Railway switcher
 │   └── local_bot.py        # long-polling runner for local Docker mode
-├── tests/                  # test scripts
-├── requirements.txt
+├── tests/                  # offline test scripts
+├── .github/workflows/ci.yml  # lint + offline tests on push/PR
+├── requirements.txt        # pinned runtime dependencies
+├── requirements-dev.txt    # runtime + ruff (dev/CI)
+├── pyproject.toml          # ruff configuration
 ├── .env.example            # template (committed)
 ├── .env                    # real keys (NOT committed)
 ├── service_account.json    # Google key (NOT committed)
@@ -57,20 +62,23 @@ Keep these tabs as plain cell ranges — **do not convert them to Google Sheets
 Tables** (`Insert > Table`). Tables override the header row and number formats
 (such as `000` IDs) and conflict with the app's range-based layout.
 
-## Run tests
-
-Run from the project root:
+## Run tests & quality checks
 
 ```bash
-python -m tests.test_products
-python -m tests.test_tools
-python -m tests.test_manager_flow
-python -m tests.test_voice
-python -m tests.test_customer_form
-python -m tests.test_step7
-python -m tests.test_catalog_api
-python -m tests.test_web_orders
+pip install -r requirements-dev.txt
+python scripts/run_tests.py       # offline suite (all tests mocked, no live APIs)
+ruff check app tests scripts      # lint
 ```
+
+The same checks run in GitHub Actions (`.github/workflows/ci.yml`) on every
+push to `main` and pull request. The runner injects dummy `GEMINI_API_KEY`,
+`TELEGRAM_BOT_TOKEN`, `MANAGER_CHAT_ID`, `GOOGLE_SHEET_ID` and `LOG_LEVEL=WARNING`
+so tests never touch live Sheets, Telegram or Gemini. Individual tests can still
+be run with `python -m tests.test_<name>`.
+
+Production logs use Python's standard `logging` module (no `print()` in
+production paths); set `LOG_LEVEL` (default `INFO`, e.g. `WARNING` or `DEBUG`)
+in `.env` / Railway Variables to control verbosity.
 
 ## Terminal chat (Step 3)
 

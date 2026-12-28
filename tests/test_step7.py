@@ -7,6 +7,10 @@ from app.agent import _out_of_stock_event
 from app.order_flow import CURRENT_CONTEXT, request_human_handoff
 
 
+async def fake_mention_photos(chat_id, text):
+    return None
+
+
 class FakeResponse:
     def __init__(self, status_code=200, text="ok"):
         self.status_code = status_code
@@ -46,6 +50,7 @@ async def test_out_of_stock_alert_sent_to_manager():
     tb._last_language.clear()
     with patch.object(tb, "agent_chat", fake_agent_chat), \
             patch.object(tb, "send_message", fake_send), \
+            patch.object(tb, "send_mentioned_product_photos", fake_mention_photos), \
             patch("app.alerts.log_alert", fake_log):
         await tb.handle_update({
             "update_id": 940001,
@@ -93,6 +98,7 @@ async def test_handoff_keyword_khmer_skips_ai_and_notifies_manager():
     with patch.object(tb, "agent_chat", fake_agent_chat), \
             patch.object(tb, "clear_draft", fake_clear_draft), \
             patch.object(tb, "send_message", fake_send), \
+            patch.object(tb, "send_mentioned_product_photos", fake_mention_photos), \
             patch("app.alerts.log_alert", fake_log):
         await tb.handle_update({
             "update_id": 940101,
@@ -142,6 +148,7 @@ async def test_handoff_ai_tool_alert_sent_to_manager():
     tb._last_language.clear()
     with patch.object(tb, "agent_chat", fake_agent_chat), \
             patch.object(tb, "send_message", fake_send), \
+            patch.object(tb, "send_mentioned_product_photos", fake_mention_photos), \
             patch("app.alerts.log_alert", fake_log):
         await tb.handle_update({
             "update_id": 940201,

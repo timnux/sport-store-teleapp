@@ -1,11 +1,14 @@
 import asyncio
+import logging
 import os
 from pathlib import Path
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 
-from app.messenger import dispatch_events, verify_webhook as messenger_verify_webhook
+from app.logging_config import configure_logging
+from app.messenger import dispatch_events
+from app.messenger import verify_webhook as messenger_verify_webhook
 from app.shop_api import router as shop_router
 from app.telegram_bot import handle_update, notify_manager_new_order
 from app.tools import list_products
@@ -15,6 +18,9 @@ from app.web_orders import (
     get_order_status,
     place_web_order,
 )
+
+configure_logging()
+logger = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
@@ -35,7 +41,7 @@ async def notify_web_order(order):
     try:
         await notify_manager_new_order(order)
     except Exception as exc:
-        print("[web] manager notify error:", type(exc).__name__, exc)
+        logger.warning("[web] manager notify error: %s: %s", type(exc).__name__, exc)
 
 
 @app.post("/api/orders")
