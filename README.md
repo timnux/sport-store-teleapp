@@ -23,18 +23,19 @@ ai-sales-assistant/
 │   ├── shop_api.py         # /api/shop/* customer Mini App API
 │   ├── logging_config.py   # stdlib logging setup (LOG_LEVEL)
 │   └── main.py             # FastAPI app (webhooks, health, shop API)
-├── web/                    # Phase 2: web catalog + Shop Mini App
+├── web/                    # Phase 2: web catalog + Shop Mini App (English UI)
 │   ├── index.html
 │   ├── styles.css
-│   ├── app.js
+│   ├── shop_core.js        # pure helpers (catalog filter, validation, error text)
+│   ├── app.js              # Shop UI wiring (Telegram Mini App + browser fallback)
 │   └── icons.js
 ├── scripts/
 │   ├── set_telegram_webhook.py
 │   ├── run_tests.py        # offline test runner (deterministic dummy env)
 │   ├── switch_server.py    # local Docker ↔ cloud Railway switcher
 │   └── local_bot.py        # long-polling runner for local Docker mode
-├── tests/                  # offline test scripts
-├── .github/workflows/ci.yml  # lint + offline tests on push/PR
+├── tests/                  # offline test scripts (+ tests/js/ for Shop UI)
+├── .github/workflows/ci.yml  # lint + offline tests (Python + Node) on push/PR
 ├── requirements.txt        # pinned runtime dependencies
 ├── requirements-dev.txt    # runtime + ruff (dev/CI)
 ├── pyproject.toml          # ruff configuration
@@ -69,15 +70,19 @@ Tables** (`Insert > Table`). Tables override the header row and number formats
 
 ```bash
 pip install -r requirements-dev.txt
-python scripts/run_tests.py       # offline suite (14 modules, all mocked, no live APIs)
+python scripts/run_tests.py       # offline suite (15 modules, all mocked, no live APIs)
 ruff check app tests scripts      # lint
+node tests/js/shop_core.test.js   # optional: Shop UI helpers directly
+node tests/js/shop_app.test.js    # optional: fake-DOM Shop UI flows
 ```
 
 The same checks run in GitHub Actions (`.github/workflows/ci.yml`) on every
-push to `main` and pull request. The runner injects dummy `GEMINI_API_KEY`,
-`TELEGRAM_BOT_TOKEN`, `MANAGER_CHAT_ID`, `GOOGLE_SHEET_ID` and `LOG_LEVEL=WARNING`
-so tests never touch live Sheets, Telegram or Gemini. Individual tests can still
-be run with `python -m tests.test_<name>`.
+push to `main` and pull request (Python 3.12 + Node 22). The runner injects dummy
+`GEMINI_API_KEY`, `TELEGRAM_BOT_TOKEN`, `MANAGER_CHAT_ID`, `GOOGLE_SHEET_ID` and
+`LOG_LEVEL=WARNING` so tests never touch live Sheets, Telegram or Gemini.
+`tests/test_shop_ui.py` runs the dependency-free Node tests (when `node` is on
+PATH) plus static checks on the shipped web assets. Individual Python tests can
+still be run with `python -m tests.test_<name>`.
 
 Production logs use Python's standard `logging` module (no `print()` in
 production paths); set `LOG_LEVEL` (default `INFO`, e.g. `WARNING` or `DEBUG`)
@@ -287,12 +292,15 @@ The FastAPI app also serves a product catalog web page with a cart and checkout:
   (with `Retry-After`) when the per-IP order limit is exceeded.
 - `GET /api/orders/{order_id}` — `{"order_id", "status"}`; the page polls it
   while the order is pending.
-- `GET /shop/` — HTML/CSS/JS catalog page (`web/`) that loads `/api/products`,
-  shows a card per product (image or placeholder, category, stock badge,
-  price), and adds items to a cart kept in `localStorage`. The cart panel has
-  quantity controls (clamped to available stock) and a checkout form for name,
-  phone and address. Placing the order clears the cart and shows the order
-  number with its live status (`pending` → `confirmed` / `rejected`).
+- `GET /shop/` — HTML/CSS/JS catalog page (`web/`, English-only UI) that loads
+  `/api/products` and shows a card per product (image or "No image" placeholder,
+  category, stock badge, price). The toolbar has live search, category filter
+  chips, a clear-search button and a result count. Adding items updates a cart
+  kept in `localStorage`; the cart panel has quantity controls (clamped to
+  available stock) and a checkout form for name, phone and address. Placing the
+  order clears the cart and shows the order number with its live status
+  (`pending` → `confirmed` / `rejected`). See **Mini App UI** below for the
+  loading/empty/error states, accessibility and mobile polish.
 
 Start the server as usual and open `http://localhost:8000/shop/`:
 
@@ -319,7 +327,8 @@ Mini App chrome.
 - Checkout stores `channel = "telegram"`, `customer_chat_id = user.id` and
   `language = "Khmer"` when the Telegram `language_code` starts with `km`,
   else `"English"`. Manager confirm/reject/mark-paid notifications then reach
-  the customer in Telegram as usual.
+  the customer in Telegram in that language as usual. The Shop UI itself stays
+  English-only regardless of `language_code`.
 
 **Endpoints**
 
@@ -338,22 +347,53 @@ Mini App chrome.
   stock/product error, `422` malformed body, `429` (with `Retry-After`) when
   the per-Telegram-user order limit is exceeded.
 
-**Mini App UI**
+**Mini App UI (English-only)**
 
-- Tabs **Shop** / **My orders** appear only when `Telegram.WebApp.initData` is
-  non-empty; the header greets the user by first name.
-- **My orders** shows order cards with status badges (Waiting for
-  confirmation / Confirmed / Rejected), a Paid / Unpaid badge for confirmed
-  orders, item lines, total and date, plus Refresh, loading/empty/error states
-  and an auth banner with Retry when the session cannot be loaded.
-- Checkout prefills name/phone/address from the session profile, notes that
-  the order will appear in My orders, and posts to `/api/shop/orders` (with a
-  session-expired message on 401).
-- After ordering, the result panel shows **View my orders**; status polling
-  updates the panel and silently refreshes the history when the status
+The Shop page (`web/index.html`, `web/styles.css`, `web/shop_core.js`,
+`web/app.js`) is **English-only by design** — there are no Khmer UI strings, no
+language toggle and no auto-switch from Telegram `language_code`. The bot's
+chat replies remain Khmer/English as before; only the Shop interface is fixed
+to English. Browser fallback and Telegram Mini App share the same English UI.
+Pure helpers live in `web/shop_core.js` (`window.ShopCore`, also loadable in
+Node for offline tests): catalog filtering, stock/status labels, money/date
+formatting, phone validation and English checkout-error mapping.
+
+- **Catalog discovery:** live search (matches product id, name, category and
+  description), category chips with **All**, a clear-search button, Escape to
+  clear, result count (`N products`), and a **No matching products** state with
+  **Clear filters**.
+- **States:** catalog loading skeleton cards, empty catalog (**No products
+  yet**), initial-load error card with Retry, inline background-refresh error
+  with Retry, order-list loading skeletons, orders empty state, orders error
+  with **Try again**, and an auth banner with Retry when session loading fails.
+- **Product cards:** image or **No image** placeholder (also used when an image
+  fails to load), category and stock badges (`Only N left`, `In stock: N`,
+  `Out of stock`), description and price (`$120.00` via `en-US` formatting).
+- **Cart/checkout:** cart panel is a modal dialog (`role="dialog"`,
+  `aria-modal="true"`); opening locks background scroll and moves focus to the
+  close button, Tab/Shift+Tab is trapped inside, Escape closes it and focus
+  returns to the opener. Checkout validates name, phone (mirrors backend:
+  optional `+`, common separators, 6–15 digits, Khmer digits accepted) and
+  address before POST. Server errors are mapped to English-only messages —
+  401/403 → session-expired, 429 → rate-limit with `Retry-After` seconds, 422 →
+  check details, known field/stock/product errors; Khmer server details (e.g.
+  a `km` Telegram user hitting the rate limit) are filtered to a generic
+  English fallback. Cart items are clamped to available stock and persisted in
+  `localStorage` (`shop_cart`).
+- **My orders** (Telegram Mini App only; tabs **Shop** / **My orders** appear
+  only when `Telegram.WebApp.initData` is non-empty; header greets the user by
+  first name) shows order cards with status badges (Waiting for confirmation /
+  Confirmed / Rejected), a Paid / Unpaid badge for confirmed orders, item
+  lines, total and date, plus Refresh. After ordering, the result panel
+  (`role="status"`, `aria-live="polite"`) shows **View my orders**; status
+  polling updates the panel and silently refreshes the history when the status
   changes.
-- Telegram integration: `ready()` / `expand()`, light/dark theme via
-  `themeChanged`, and `BackButton` closes the cart or returns from My orders.
+- **Telegram integration:** `ready()` / `expand()`, light/dark theme via
+  themeChanged, BackButton closes the cart or returns from My orders.
+- **Mobile/accessibility:** 44px search/field touch targets, 38px quantity
+  buttons, 40px icon buttons, 16px mobile input font (prevents iOS zoom),
+  focus-visible outlines, `prefers-reduced-motion` support, and responsive
+  single-column/mobile card layout.
 - Icons use vendored linear Iconsax SVGs in `web/icons.js`
   (`ShopIcons.svg` / `ShopIcons.hydrate`) with `currentColor` and no emoji;
   there is no build step for the shop.

@@ -1,20 +1,10 @@
-const ORDER_STATUS_TEXT = {
-  pending: "Waiting for shop confirmation",
-  confirmed: "Confirmed — your order is being prepared",
-  rejected: "Rejected — the shop could not accept this order",
-};
+"use strict";
 
-const STATUS_META = {
-  pending: { label: "Waiting for confirmation", className: "badge-pending" },
-  confirmed: { label: "Confirmed", className: "badge-ok" },
-  rejected: { label: "Rejected", className: "badge-out" },
-};
+const core = window.ShopCore;
 
 const CART_STORAGE_KEY = "shop_cart";
 const MAX_QTY_PER_ITEM = 99;
 const ORDER_POLL_MS = 5000;
-const SESSION_EXPIRED_MESSAGE =
-  "Your Telegram session expired. Close and reopen the Shop from Telegram, then try again.";
 
 const tg =
   window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
@@ -31,11 +21,20 @@ const state = {
   orders: [],
   ordersCount: 0,
   ordersLoaded: false,
+  ordersLoading: false,
+  loadingCatalog: false,
+  catalogLoaded: false,
+  catalogError: false,
+  refreshingCatalog: false,
+  refreshError: false,
+  authError: "",
+  checkoutError: "",
 };
 
 const catalogEl = document.getElementById("catalog");
 const statusEl = document.getElementById("status");
 const searchEl = document.getElementById("search");
+const searchClear = document.getElementById("search-clear");
 const categoriesEl = document.getElementById("categories");
 
 const headerSubtitle = document.getElementById("header-subtitle");
@@ -77,15 +76,7 @@ const orderNewButton = document.getElementById("order-new");
 const addButtons = new Map();
 let pollTimer = null;
 let backButtonVisible = false;
-
-const currency = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-});
-
-function isImageUrl(url) {
-  return /^https?:\/\//i.test(String(url || "").trim());
-}
+let lastFocusedBeforeCart = null;
 
 // ---- Icons -----------------------------------------------------------------
 
@@ -173,11 +164,13 @@ function shopFetch(path, options = {}) {
 // ---- Session / profile -----------------------------------------------------
 
 function showAuthBanner(message) {
+  state.authError = message;
   authBannerText.textContent = message;
   authBanner.hidden = false;
 }
 
 function hideAuthBanner() {
+  state.authError = "";
   authBanner.hidden = true;
   authBannerText.textContent = "";
 }
@@ -198,6 +191,9 @@ function applyTelegramIdentity() {
     checkoutIdentity.textContent =
       `Ordering as ${displayName}. This order will appear in My orders.`;
     checkoutIdentity.hidden = false;
+  } else {
+    checkoutIdentity.hidden = true;
+    checkoutIdentity.textContent = "";
   }
 }
 
@@ -205,12 +201,15 @@ function prefillCheckout() {
   const profile = (state.session && state.session.profile) || {};
   if (!nameInput.value.trim() && profile.name) nameInput.value = profile.name;
   if (!phoneInput.value.trim() && profile.phone) phoneInput.value = profile.phone;
-  if (!addressInput.value.trim() && profile.address) addressInput.value = profile.address;
+  if (!addressInput.value.trim() && profile.address) {
+    addressInput.value = profile.address;
+  }
 }
 
 async function loadSession() {
   if (!state.inTelegram) return;
   hideAuthBanner();
+  authRetry.disabled = true;
   try {
     const res = await shopFetch("/api/shop/session");
     if (res.status === 401 || res.status === 403) {
@@ -232,6 +231,8 @@ async function loadSession() {
     showAuthBanner(
       "Could not connect to the shop. Check your connection and try again."
     );
+  } finally {
+    authRetry.disabled = false;
   }
 }
 
@@ -243,43 +244,110 @@ function renderOrdersCount() {
 
 // ---- Catalog ---------------------------------------------------------------
 
-function setStatus(text, { error = false } = {}) {
+function setStatus(text, { error = false, retry = false } = {}) {
   statusEl.replaceChildren();
   statusEl.classList.toggle("error", error);
   statusEl.append(document.createTextNode(text));
-  if (error) {
-    const retry = document.createElement("button");
-    retry.type = "button";
-    retry.append(
+  if (retry) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.append(
       iconSpan("refresh-2", { size: 14 }),
       document.createTextNode("Retry")
     );
-    retry.addEventListener("click", loadProducts);
-    statusEl.append(retry);
+    button.addEventListener("click", loadProducts);
+    statusEl.append(button);
   }
+}
+
+function renderStateCard(iconName, title, hint, options = {}) {
+  const card = document.createElement("div");
+  card.className = "message-card catalog-state" + (options.error ? " error" : "");
+  if (options.role) card.setAttribute("role", options.role);
+  card.append(iconSpan(iconName, { size: 36 }));
+  const body = document.createElement("div");
+  body.className = "message-card-body";
+  if (title) {
+    const titleEl = document.createElement("p");
+    titleEl.className = "message-card-title";
+    titleEl.textContent = title;
+    body.append(titleEl);
+  }
+  if (hint) {
+    const hintEl = document.createElement("p");
+    hintEl.className = "message-card-text";
+    hintEl.textContent = hint;
+    body.append(hintEl);
+  }
+  if (body.childNodes.length) card.append(body);
+  if (options.actionLabel && typeof options.onAction === "function") {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "secondary-button";
+    button.append(
+      iconSpan(options.actionIcon || "refresh-2", { size: 16 }),
+      document.createTextNode(options.actionLabel)
+    );
+    button.addEventListener("click", options.onAction);
+    card.append(button);
+  }
+  return card;
+}
+
+function renderSkeletons() {
+  const cards = [];
+  for (let i = 0; i < 6; i += 1) {
+    const card = document.createElement("div");
+    card.className = "skeleton-card";
+    card.setAttribute("aria-hidden", "true");
+    const media = document.createElement("div");
+    media.className = "skeleton-media";
+    const body = document.createElement("div");
+    body.className = "skeleton-body";
+    for (const width of ["w-70", "w-40", "w-55"]) {
+      const line = document.createElement("div");
+      line.className = `skeleton-line ${width}`;
+      body.append(line);
+    }
+    card.append(media, body);
+    cards.push(card);
+  }
+  catalogEl.replaceChildren(...cards);
+}
+
+function showCatalogLoading() {
+  setStatus("Loading catalog…");
+  catalogEl.setAttribute("aria-busy", "true");
+  renderSkeletons();
+}
+
+function showCatalogError() {
+  setStatus("");
+  catalogEl.replaceChildren(
+    renderStateCard(
+      "danger",
+      "Could not load the catalog. Please try again.",
+      "",
+      {
+        error: true,
+        role: "alert",
+        actionLabel: "Retry",
+        onAction: loadProducts,
+      }
+    )
+  );
 }
 
 function placeholder() {
   const el = document.createElement("div");
   el.className = "card-placeholder";
   el.setAttribute("aria-hidden", "true");
-  el.append(iconSpan("box", { size: 44 }));
+  el.append(iconSpan("box", { size: 40 }));
+  const label = document.createElement("span");
+  label.className = "card-placeholder-text";
+  label.textContent = "No image";
+  el.append(label);
   return el;
-}
-
-function stockBadge(available) {
-  const badge = document.createElement("span");
-  if (available <= 0) {
-    badge.className = "badge badge-out";
-    badge.textContent = "Out of stock";
-  } else if (available <= 2) {
-    badge.className = "badge badge-low";
-    badge.textContent = `Only ${available} left`;
-  } else {
-    badge.className = "badge badge-stock";
-    badge.textContent = `In stock: ${available}`;
-  }
-  return badge;
 }
 
 function renderCard(product) {
@@ -288,11 +356,12 @@ function renderCard(product) {
 
   const media = document.createElement("div");
   media.className = "card-media";
-  if (isImageUrl(product.image_url)) {
+  if (/^https?:\/\//i.test(String(product.image_url || "").trim())) {
     const img = document.createElement("img");
     img.src = product.image_url;
     img.alt = product.name || product.product_id;
     img.loading = "lazy";
+    img.decoding = "async";
     img.addEventListener("error", () => media.replaceChildren(placeholder()));
     media.append(img);
   } else {
@@ -320,7 +389,11 @@ function renderCard(product) {
     category.textContent = product.category;
     meta.append(category);
   }
-  meta.append(stockBadge(availableOf(product)));
+  const stock = core.stockInfo(core.productAvailable(product));
+  const stockBadgeEl = document.createElement("span");
+  stockBadgeEl.className = `badge ${stock.className}`;
+  stockBadgeEl.textContent = stock.text;
+  meta.append(stockBadgeEl);
 
   body.append(titleRow, meta);
 
@@ -333,7 +406,7 @@ function renderCard(product) {
 
   const price = document.createElement("p");
   price.className = "card-price";
-  price.textContent = currency.format(Number(product.price) || 0);
+  price.textContent = core.formatMoney(product.price);
   body.append(price);
 
   const actions = document.createElement("div");
@@ -350,26 +423,8 @@ function renderCard(product) {
   return card;
 }
 
-function matches(product) {
-  if (state.category !== "all" && String(product.category || "").toLowerCase() !== state.category) {
-    return false;
-  }
-  const query = state.query.trim().toLowerCase();
-  if (!query) return true;
-  return [product.product_id, product.name, product.category, product.description]
-    .join(" ")
-    .toLowerCase()
-    .includes(query);
-}
-
 function renderCategories() {
-  const categories = [
-    ...new Set(
-      state.products
-        .map((p) => String(p.category || "").trim().toLowerCase())
-        .filter(Boolean)
-    ),
-  ].sort();
+  const categories = core.categoriesOf(state.products);
   const values = ["all", ...categories];
   if (!values.includes(state.category)) state.category = "all";
 
@@ -390,33 +445,64 @@ function renderCategories() {
   );
 }
 
+function clearFilters() {
+  state.query = "";
+  state.category = "all";
+  searchEl.value = "";
+  updateSearchClear();
+  renderCategories();
+  render();
+}
+
 function render() {
   addButtons.clear();
-  const visible = state.products.filter(matches);
-  catalogEl.replaceChildren(...visible.map(renderCard));
   if (!state.products.length) {
-    setStatus("No products in the catalog yet.");
-  } else if (!visible.length) {
-    setStatus("No products match your search.");
-  } else {
-    setStatus(`${visible.length} product${visible.length === 1 ? "" : "s"}`);
+    setStatus(core.formatCount(0, "product", "products"));
+    catalogEl.replaceChildren(
+      renderStateCard(
+        "box",
+        "No products yet",
+        "New products will appear here as soon as the shop adds them."
+      )
+    );
+    return;
   }
+  const visible = core.filterProducts(state.products, {
+    query: state.query,
+    category: state.category,
+  });
+  if (!visible.length) {
+    setStatus(core.formatCount(0, "product", "products"));
+    catalogEl.replaceChildren(
+      renderStateCard(
+        "search-normal",
+        "No matching products",
+        "Try a different keyword or choose another category.",
+        {
+          actionLabel: "Clear filters",
+          actionIcon: "close-circle",
+          onAction: clearFilters,
+        }
+      )
+    );
+    return;
+  }
+  catalogEl.replaceChildren(...visible.map(renderCard));
+  setStatus(core.formatCount(visible.length, "product", "products"));
   syncAddButtons();
 }
 
-// ---- Order history (Mini App) ----------------------------------------------
-
-function formatOrderDate(value) {
-  const text = String(value || "").trim();
-  if (!text) return "";
-  const date = new Date(text);
-  if (Number.isNaN(date.getTime())) return text;
-  return date.toLocaleDateString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
+function updateSearchClear() {
+  if (searchClear) searchClear.hidden = !searchEl.value;
 }
+
+function handleSearchInput() {
+  state.query = searchEl.value;
+  updateSearchClear();
+  if (state.catalogLoaded) render();
+}
+
+// ---- Order history (Mini App) ----------------------------------------------
 
 function renderMessageCard(iconName, text, options = {}) {
   const card = document.createElement("div");
@@ -452,27 +538,25 @@ function renderOrderCard(order) {
   const badges = document.createElement("div");
   badges.className = "order-card-badges";
 
-  const status = String(order.status || "pending").toLowerCase();
-  const statusMeta = STATUS_META[status] || {
-    label: status,
-    className: "badge-pending",
-  };
+  const status = core.normalizeStatus(order.status);
+  const statusMeta = core.orderStatusMeta(status);
   const statusBadge = document.createElement("span");
   statusBadge.className = `badge ${statusMeta.className}`;
   statusBadge.textContent = statusMeta.label;
   badges.append(statusBadge);
 
   if (status === "confirmed") {
-    const paid = String(order.payment_status || "unpaid").toLowerCase() === "paid";
+    const paid =
+      String(order.payment_status || "unpaid").toLowerCase() === "paid";
     const payBadge = document.createElement("span");
     payBadge.className = `badge ${paid ? "badge-ok" : "badge-low"}`;
-    payBadge.textContent = paid ? "Paid" : "Unpaid";
+    payBadge.textContent = core.paymentLabel(paid);
     badges.append(payBadge);
   }
   head.append(id, badges);
   card.append(head);
 
-  const dateText = formatOrderDate(order.created_at);
+  const dateText = core.formatDate(order.created_at);
   if (dateText) {
     const date = document.createElement("p");
     date.className = "order-card-date";
@@ -490,7 +574,8 @@ function renderOrderCard(order) {
       name.className = "order-item-name";
       const qty = Number(item.qty) || 1;
       const itemName = String(
-        item.name || (item.product_id ? `Product ${item.product_id}` : "Item")
+        item.name ||
+          (item.product_id ? `Product ${item.product_id}` : "Item")
       );
       name.textContent = `${itemName} × ${qty}`;
       const price = document.createElement("span");
@@ -499,7 +584,7 @@ function renderOrderCard(order) {
         item.subtotal != null
           ? Number(item.subtotal)
           : (Number(item.unit_price) || 0) * qty;
-      price.textContent = currency.format(Number(subtotal) || 0);
+      price.textContent = core.formatMoney(subtotal);
       li.append(name, price);
       ul.append(li);
     }
@@ -511,11 +596,27 @@ function renderOrderCard(order) {
   const totalLabel = document.createElement("span");
   totalLabel.textContent = "Total";
   const totalValue = document.createElement("strong");
-  totalValue.textContent = currency.format(Number(order.total) || 0);
+  totalValue.textContent = core.formatMoney(order.total);
   totalRow.append(totalLabel, totalValue);
   card.append(totalRow);
 
   return card;
+}
+
+function renderOrderSkeletons() {
+  const cards = [];
+  for (let i = 0; i < 2; i += 1) {
+    const card = document.createElement("div");
+    card.className = "skeleton-order";
+    card.setAttribute("aria-hidden", "true");
+    for (const width of ["w-50", "w-30", "w-80", "w-40"]) {
+      const line = document.createElement("div");
+      line.className = `skeleton-line ${width}`;
+      card.append(line);
+    }
+    cards.push(card);
+  }
+  return cards;
 }
 
 function ordersErrorState(message, { retry = false } = {}) {
@@ -545,20 +646,25 @@ function renderOrders() {
     );
     return;
   }
-  ordersStatusEl.textContent = `${orders.length} order${orders.length === 1 ? "" : "s"}`;
+  ordersStatusEl.textContent = core.formatCount(orders.length, "order", "orders");
   ordersList.replaceChildren(...orders.map(renderOrderCard));
+}
+
+function renderOrdersLoading() {
+  ordersStatusEl.classList.remove("error");
+  ordersStatusEl.textContent = "Loading your orders…";
+  ordersList.replaceChildren(...renderOrderSkeletons());
 }
 
 async function loadOrders({ silent = false } = {}) {
   if (!state.inTelegram) return;
-  if (!silent) {
-    ordersStatusEl.classList.remove("error");
-    ordersStatusEl.textContent = "Loading your orders…";
-  }
+  state.ordersLoading = true;
+  if (!silent) renderOrdersLoading();
   ordersRefresh.disabled = true;
   try {
     const res = await shopFetch("/api/shop/orders");
     if (res.status === 401 || res.status === 403) {
+      state.ordersLoading = false;
       if (silent) return;
       ordersErrorState(
         "Your Telegram session could not be verified. Close and reopen the Shop from Telegram to see your orders."
@@ -573,10 +679,12 @@ async function loadOrders({ silent = false } = {}) {
       ? Number(data.count)
       : orders.length;
     state.ordersLoaded = true;
+    state.ordersLoading = false;
     renderOrdersCount();
     renderOrders();
   } catch (err) {
     console.error("Failed to load orders:", err);
+    state.ordersLoading = false;
     if (silent) return;
     ordersErrorState("Could not load your orders. Please try again.", {
       retry: true,
@@ -597,18 +705,15 @@ function switchView(view) {
   tabShop.setAttribute("aria-selected", String(!isOrders));
   tabOrders.setAttribute("aria-selected", String(isOrders));
   syncBackButton();
-  if (isOrders) loadOrders();
+  if (isOrders) {
+    loadOrders({ silent: state.ordersLoaded });
+  }
 }
 
 // ---- Cart ----------------------------------------------------------------
 
 function findProduct(productId) {
   return state.products.find((p) => p.product_id === productId);
-}
-
-function availableOf(product) {
-  const value = Number(product && product.available);
-  return Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0;
 }
 
 function loadCart() {
@@ -630,7 +735,10 @@ function loadCart() {
 
 function saveCart() {
   try {
-    const data = [...state.cart.entries()].map(([product_id, qty]) => ({ product_id, qty }));
+    const data = [...state.cart.entries()].map(([product_id, qty]) => ({
+      product_id,
+      qty,
+    }));
     localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(data));
   } catch (err) {
     // Storage unavailable (e.g. private mode): the cart still works for this page.
@@ -641,7 +749,7 @@ function clampCart() {
   let changed = false;
   for (const [id, qty] of [...state.cart.entries()]) {
     const product = findProduct(id);
-    const available = availableOf(product);
+    const available = core.productAvailable(product);
     if (!product || available <= 0) {
       state.cart.delete(id);
       changed = true;
@@ -675,11 +783,15 @@ function cartTotalPrice() {
 
 function setCartQty(productId, qty) {
   const product = findProduct(productId);
-  const available = Math.min(availableOf(product), MAX_QTY_PER_ITEM);
+  const available = Math.min(
+    core.productAvailable(product),
+    MAX_QTY_PER_ITEM
+  );
   const next = Math.min(Math.max(0, Math.trunc(qty)), available);
   if (!product || next <= 0) state.cart.delete(productId);
   else state.cart.set(productId, next);
   saveCart();
+  clearCheckoutErrorState();
   syncAddButtons();
   renderCart();
 }
@@ -692,7 +804,10 @@ function syncAddButtons() {
   for (const product of state.products) {
     const button = addButtons.get(product.product_id);
     if (!button) continue;
-    const available = Math.min(availableOf(product), MAX_QTY_PER_ITEM);
+    const available = Math.min(
+      core.productAvailable(product),
+      MAX_QTY_PER_ITEM
+    );
     const inCart = state.cart.get(product.product_id) || 0;
     if (available <= 0) {
       button.disabled = true;
@@ -723,23 +838,33 @@ function renderCartItem({ product, qty }) {
 
   const name = document.createElement("p");
   name.className = "cart-item-name";
-  name.textContent = product.name || product.product_id;
+  const productName = product.name || product.product_id;
+  name.textContent = productName;
 
   const price = document.createElement("p");
   price.className = "cart-item-price";
   const unit = Number(product.price) || 0;
-  price.textContent = `${currency.format(unit)} each · ${currency.format(unit * qty)}`;
+  price.textContent = `${core.formatMoney(unit)} each · ${core.formatMoney(
+    unit * qty
+  )}`;
 
   const controls = document.createElement("div");
   controls.className = "cart-item-controls";
-  const available = Math.min(availableOf(product), MAX_QTY_PER_ITEM);
-  const minus = qtyButton("−", qty <= 0, () => setCartQty(product.product_id, qty - 1));
-  minus.setAttribute("aria-label", `Decrease ${product.name || product.product_id}`);
+  const available = Math.min(
+    core.productAvailable(product),
+    MAX_QTY_PER_ITEM
+  );
+  const minus = qtyButton("−", qty <= 0, () =>
+    setCartQty(product.product_id, qty - 1)
+  );
+  minus.setAttribute("aria-label", `Decrease ${productName}`);
   const count = document.createElement("span");
   count.className = "cart-qty";
   count.textContent = String(qty);
-  const plus = qtyButton("+", qty >= available, () => setCartQty(product.product_id, qty + 1));
-  plus.setAttribute("aria-label", `Increase ${product.name || product.product_id}`);
+  const plus = qtyButton("+", qty >= available, () =>
+    setCartQty(product.product_id, qty + 1)
+  );
+  plus.setAttribute("aria-label", `Increase ${productName}`);
   const remove = document.createElement("button");
   remove.type = "button";
   remove.className = "remove-item";
@@ -754,11 +879,11 @@ function renderCartItem({ product, qty }) {
 function renderOrderResult() {
   const order = state.order;
   if (!order) return;
-  const status = String(order.status || "pending").toLowerCase();
+  const status = core.normalizeStatus(order.status);
   orderResultText.textContent =
-    `Order #${order.order_id} — total ${currency.format(Number(order.total) || 0)}. ` +
+    `Order #${order.order_id} — total ${core.formatMoney(order.total)}. ` +
     "The shop will contact you to confirm delivery.";
-  orderStatusEl.textContent = ORDER_STATUS_TEXT[status] || status;
+  orderStatusEl.textContent = core.orderStatusText(status);
   orderStatusEl.className = `order-status order-status-${status}`;
   orderViewOrders.hidden = !state.inTelegram;
 }
@@ -786,32 +911,67 @@ function renderCart() {
   checkoutForm.hidden = entries.length === 0;
 
   cartItems.replaceChildren(...entries.map(renderCartItem));
-  cartTotal.textContent = currency.format(cartTotalPrice());
+  cartTotal.textContent = core.formatMoney(cartTotalPrice());
+  renderCheckoutError();
 }
 
 function openCart() {
+  lastFocusedBeforeCart = document.activeElement;
   cartPanel.hidden = false;
   cartBackdrop.hidden = false;
+  document.body.classList.add("cart-open");
   cartToggle.setAttribute("aria-expanded", "true");
   if (state.inTelegram) prefillCheckout();
+  renderCart();
   syncBackButton();
+  try {
+    cartClose.focus();
+  } catch (err) {
+    // Focus can fail in unusual webviews; the dialog still works.
+  }
 }
 
 function closeCart() {
+  if (cartPanel.hidden) return;
   cartPanel.hidden = true;
   cartBackdrop.hidden = true;
+  document.body.classList.remove("cart-open");
   cartToggle.setAttribute("aria-expanded", "false");
   syncBackButton();
+  const target = lastFocusedBeforeCart;
+  lastFocusedBeforeCart = null;
+  if (
+    target &&
+    typeof target.focus === "function" &&
+    document.contains(target)
+  ) {
+    try {
+      target.focus();
+    } catch (err) {
+      // Ignore focus restoration failures.
+    }
+  }
 }
 
 function showCheckoutError(message) {
-  checkoutError.textContent = message;
-  checkoutError.hidden = false;
+  state.checkoutError = message;
+  renderCheckoutError();
 }
 
-function hideCheckoutError() {
+function clearCheckoutErrorState() {
+  state.checkoutError = "";
   checkoutError.textContent = "";
   checkoutError.hidden = true;
+}
+
+function renderCheckoutError() {
+  if (!state.checkoutError) {
+    checkoutError.textContent = "";
+    checkoutError.hidden = true;
+    return;
+  }
+  checkoutError.textContent = state.checkoutError;
+  checkoutError.hidden = false;
 }
 
 // ---- Order status polling --------------------------------------------------
@@ -850,7 +1010,9 @@ function startPolling(orderId) {
 }
 
 async function placeOrder(event) {
-  if (event && typeof event.preventDefault === "function") event.preventDefault();
+  if (event && typeof event.preventDefault === "function") {
+    event.preventDefault();
+  }
   const entries = cartEntries();
   if (!entries.length) {
     showCheckoutError("Your cart is empty.");
@@ -861,13 +1023,29 @@ async function placeOrder(event) {
     name: nameInput.value.trim(),
     phone: phoneInput.value.trim(),
     address: addressInput.value.trim(),
-    items: entries.map(({ product, qty }) => ({ product_id: product.product_id, qty })),
+    items: entries.map(({ product, qty }) => ({
+      product_id: product.product_id,
+      qty,
+    })),
   };
-  if (!payload.name) return showCheckoutError("Please enter your name.");
-  if (!payload.phone) return showCheckoutError("Please enter your phone number.");
-  if (!payload.address) return showCheckoutError("Please enter your delivery address.");
+  if (!payload.name) {
+    showCheckoutError("Please enter your name.");
+    return;
+  }
+  if (!payload.phone) {
+    showCheckoutError("Please enter your phone number.");
+    return;
+  }
+  if (!core.isValidPhone(payload.phone)) {
+    showCheckoutError("Please enter a valid phone number.");
+    return;
+  }
+  if (!payload.address) {
+    showCheckoutError("Please enter your delivery address.");
+    return;
+  }
 
-  hideCheckoutError();
+  clearCheckoutErrorState();
   placeOrderButton.disabled = true;
   placeOrderButton.textContent = "Placing order…";
   try {
@@ -881,11 +1059,23 @@ async function placeOrder(event) {
       : await fetch("/api/orders", requestInit);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      if (state.inTelegram && (res.status === 401 || res.status === 403)) {
-        throw new Error(SESSION_EXPIRED_MESSAGE);
-      }
       const detail = typeof data.detail === "string" ? data.detail : "";
-      throw new Error(detail || "Could not place the order. Please try again.");
+      const retryAfter =
+        res.headers && typeof res.headers.get === "function"
+          ? res.headers.get("Retry-After")
+          : "";
+      showCheckoutError(
+        core.checkoutErrorMessage({
+          status: res.status,
+          detail,
+          retryAfter,
+        })
+      );
+      return;
+    }
+    if (!data || !data.order) {
+      showCheckoutError(core.checkoutErrorMessage({ status: 500, detail: "" }));
+      return;
     }
     state.order = data.order;
     state.cart = new Map();
@@ -895,12 +1085,14 @@ async function placeOrder(event) {
       state.ordersCount = (Number(state.ordersCount) || 0) + 1;
       renderOrdersCount();
     }
+    clearCheckoutErrorState();
     renderCart();
     syncAddButtons();
     startPolling(state.order.order_id);
     loadProducts();
   } catch (err) {
-    showCheckoutError(err && err.message ? err.message : "Could not place the order.");
+    console.error("Failed to place order:", err);
+    showCheckoutError("Could not place the order. Please try again.");
   } finally {
     placeOrderButton.disabled = false;
     placeOrderButton.textContent = "Place order";
@@ -917,27 +1109,90 @@ function resetOrder() {
 // ---- Catalog loading -------------------------------------------------------
 
 async function loadProducts() {
-  setStatus("Loading catalog…");
-  catalogEl.replaceChildren();
+  const firstLoad = !state.catalogLoaded;
+  state.catalogError = false;
+  if (firstLoad) {
+    state.loadingCatalog = true;
+    showCatalogLoading();
+  } else {
+    state.refreshingCatalog = true;
+    catalogEl.setAttribute("aria-busy", "true");
+  }
   try {
     const res = await fetch("/api/products");
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     state.products = Array.isArray(data.products) ? data.products : [];
+    state.catalogLoaded = true;
+    state.loadingCatalog = false;
+    state.refreshingCatalog = false;
+    state.refreshError = false;
+    catalogEl.setAttribute("aria-busy", "false");
     clampCart();
     renderCategories();
     render();
     renderCart();
   } catch (err) {
     console.error("Failed to load products:", err);
-    setStatus("Could not load the catalog. Please try again.", { error: true });
+    state.loadingCatalog = false;
+    state.refreshingCatalog = false;
+    catalogEl.setAttribute("aria-busy", "false");
+    if (firstLoad) {
+      state.catalogError = true;
+      showCatalogError();
+    } else {
+      state.refreshError = true;
+      setStatus("Could not load the catalog. Please try again.", {
+        error: true,
+        retry: true,
+      });
+    }
   }
 }
 
-searchEl.addEventListener("input", () => {
-  state.query = searchEl.value;
-  render();
+// ---- Global UI events ------------------------------------------------------
+
+function handleGlobalKeydown(event) {
+  if (cartPanel.hidden) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeCart();
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const focusable = Array.from(
+    cartPanel.querySelectorAll(
+      'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href]'
+    )
+  ).filter((el) => !el.hidden && el.getClientRects().length > 0);
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+searchEl.addEventListener("input", handleSearchInput);
+searchEl.addEventListener("search", handleSearchInput);
+searchEl.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && searchEl.value) {
+    event.preventDefault();
+    searchEl.value = "";
+    handleSearchInput();
+  }
 });
+if (searchClear) {
+  searchClear.addEventListener("click", () => {
+    searchEl.value = "";
+    handleSearchInput();
+    searchEl.focus();
+  });
+}
 
 cartToggle.addEventListener("click", openCart);
 cartClose.addEventListener("click", closeCart);
@@ -948,9 +1203,11 @@ orderViewOrders.addEventListener("click", () => {
   switchView("orders");
 });
 orderNewButton.addEventListener("click", resetOrder);
+document.addEventListener("keydown", handleGlobalKeydown);
 
 if (window.ShopIcons) window.ShopIcons.hydrate(document);
 loadCart();
+updateSearchClear();
 renderCart();
 initTelegramUI();
 loadProducts();

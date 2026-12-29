@@ -509,10 +509,14 @@ def _run():
         assert res.status_code == 200
         assert "/api/shop/session" in res.text and "/api/shop/orders" in res.text
         assert "/api/orders" in res.text and "/api/products" in res.text
+        res = client.get("/shop/shop_core.js")
+        assert res.status_code == 200
+        assert "ShopCore" in res.text and "filterProducts" in res.text
         res = client.get("/shop/styles.css")
         assert res.status_code == 200
         assert "[hidden]" in res.text
         assert 'data-theme="dark"' in res.text
+        assert "prefers-reduced-motion" in res.text
 
         res = client.get("/api/products")
         assert res.status_code == 200, res.text

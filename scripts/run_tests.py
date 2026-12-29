@@ -22,6 +22,7 @@ TESTS = [
     "tests.test_products",
     "tests.test_rate_limits",
     "tests.test_shop_api",
+    "tests.test_shop_ui",
     "tests.test_state_persistence",
     "tests.test_step7",
     "tests.test_tools",
